@@ -54,3 +54,9 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Legacy tests expecting retained stale values were updated to require immediate NaN/freshness0; legacy fallback expectation updated to down-only safe525. Existing failure scenarios retained.
 - Critical/manual fault latch survives late soft stops; pending start health race handled; archived pair quarantine clears only at controller boot; PSU must be verified before auto search. Software Power/Useful re-evaluation uses30–120min, separate from2–10min network/telemetry. Three ASIC-error attempts counted independently.
 - Firmware/source freeze ready for commit and pinned ESP-IDF CI. Local ESP32 binary compilation has not been claimed.
+
+## CI iteration1
+
+- Source commit `986c761b64c9b75ac4b6fbea57026d67863e513d`, run https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46545747139 .
+- Native/static/Deslop gates PASS on GitHub runner. Browser dependency setup failed: Python playwright1.58.2 does not exist (Node/package version confusion); no firmware compilation occurred.
+- Correct pin is1.62.0, verified via installed local Python metadata and package index. All successful local browser runs used1.62.0. Workflow/documentation corrected; firmware source payload unchanged.

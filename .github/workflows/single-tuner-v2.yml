@@ -44,7 +44,7 @@ jobs:
       - name: Test Chromium and WebKit with production HTML
         run: |
           python3 -m venv project/.venv
-          project/.venv/bin/pip install playwright==1.58.2 pyyaml jsonschema
+          project/.venv/bin/pip install playwright==1.62.0 pyyaml jsonschema
           project/.venv/bin/python -m playwright install --with-deps chromium webkit
           cd project
           .venv/bin/python tests/browser.py

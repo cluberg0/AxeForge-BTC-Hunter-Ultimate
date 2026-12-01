@@ -23,7 +23,7 @@ BROWSER=webkit python3 project/tests/browser.py
 bash scripts/build.sh
 ```
 
-Native зависимости: g++, make, mbedTLS, cJSON, Python PyYAML/jsonschema, Node.js. Browser: Playwright1.58.2, Chromium/WebKit. Версии Deslop и индексаторов закреплены в [production workflow](.github/workflows/single-tuner-v2.yml). Проверяется реальный JS конечного HTML; фиктивные исходники не создаются. Cppcheck/Clang-Tidy проверяют production/native-конфигурацию. Тесты и сборка сверяют отпечатки исходников и зеркала turbo/UI.
+Native зависимости: g++, make, mbedTLS, cJSON, Python PyYAML/jsonschema, Node.js. Browser: Playwright1.62.0, Chromium/WebKit. Версии Deslop и индексаторов закреплены в [production workflow](.github/workflows/single-tuner-v2.yml). Проверяется реальный JS конечного HTML; фиктивные исходники не создаются. Cppcheck/Clang-Tidy проверяют production/native-конфигурацию. Тесты и сборка сверяют отпечатки исходников и зеркала turbo/UI.
 
 Версия `1.4.10-PROD-<SHA7>`, имя BIN и manifest привязаны к сборочному коммиту. `build-manifest.json` фиксирует дату, SHA256 входов/образа и размер. Устаревшие workflow остановлены с объяснением; публикации BIN из фиксированных старых run больше нет.
 
