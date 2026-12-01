@@ -75,3 +75,8 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Analyzer now records genuine Xtensa compiler predefines, verifies __CHAR_BIT__==8 and supplies that fact plus the32-bit target model. No warning suppression or disabled check.
 - Added explicit bounded NVSfailure/recovery journal edges, including startup read failure;1000 identical errors emit no duplicate event. RTC/flash validation accepts the appended storage event code. Full native/sanitizer/Deslop checks pass; stressJSON136289bytes.
 - Logs: /workspace/final-check-test.log, /workspace/final-check-deslop.log, /workspace/final-check-static.log. Final target rebuild required before release.
+
+## Latest constrained verification
+
+- Run46562384377 at b26c56c compiled the ESP32-S3 image, but target analysis found the same surplus-format-argument pattern in Stratum set_status. Split literal-message and formatted-message overloads without suppressing the diagnostic.
+- The latest user protocol prohibits full builds and full suites. Only a focused production formatter check is authorized; the fix will be committed with CI skipped. A new verified OTA/release remains blocked until a full production build is authorized again.

@@ -41,3 +41,20 @@ static void note(const char *fmt, float a, float b)
 }"""
 assert text.count(old) == 1
 p.write_text(text.replace(old, new, 1))
+
+p = root / "upstream/main/stratum/pools.cpp"
+text = p.read_text()
+old_status = """static void set_status(Pool &p, const char *fmt, const char *arg = "")
+{
+    snprintf(g_state.pools[p.idx].status, sizeof(g_state.pools[p.idx].status), fmt, arg);
+}"""
+new_status = """static void set_status(Pool &p, const char *message)
+{
+    snprintf(g_state.pools[p.idx].status, sizeof(g_state.pools[p.idx].status), "%s", message);
+}
+static void set_status(Pool &p, const char *fmt, const char *arg)
+{
+    snprintf(g_state.pools[p.idx].status, sizeof(g_state.pools[p.idx].status), fmt, arg);
+}"""
+assert text.count(old_status) == 1
+p.write_text(text.replace(old_status, new_status, 1))
