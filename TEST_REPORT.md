@@ -45,6 +45,10 @@
 
 После исправлений локально прошли actualproduction C++17/Werror/ASan/UBSan дляконтроллера и журнала; constrained NVS с сохранениемkeeper/чужихданных, erase/commit/reboot/corrupt/unknown-format; два600s окна с двумяreject; статистически значимое ухудшение→Useful→пониженная точка→VERIFY→HOLD; реальныеsession/missing/failed→Network; снятиеcurrenttelemetrydetail безснятияlatch;128B вместо1120B, CRC/legacy/dual-slot/RTC/потоковыйJSON; phase/network/useful истрогаяTurbo GET schema. Новый CI/BIN и эффект на реальной заполненной NVS пока ожидаются.
 
+Третий экспорт8f01d78:12h23m без перезагрузки, последнее непрерывноеHOLD4h55m35s. Последние128samples (~63.5min) все825MHz/HOLD, средние1.610TH/s/23.63W,ASIC42.875–44.375C/VRM47.5–49.25C,минимальныйheap неизменен,allocationFailures0. Primary11337accepted/23rejected/0missing/0failed. ОшибкаNVS0x1105 сохраняется,623used/133free. Кольцо не покрывает все12часов; дополнительныеNetwork-classified переходы видны только в criticalсобытиях. Причина потери связи с роутером не доказана.
+
+Исправленный `fe7ec112c4fd35607758de6f517835277b0364f6` прошёл полный [CI46642745437](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46642745437), включая ESP-IDF5.3.2/ESP32-S3, целевой Cppcheck и Chromium/WebKit. Независимо скачаны и сверены BIN/manifest/SourceZIP/все подготовленные compilerinputs. НовыйBIN2029648bytes, SHA256 `c051b401e3df62fd9052410d764899c5761d97694a300e61b072db59d58a4d43`, запас OTA2164656bytes. Это успешные сборка и автоматические проверки нового кандидата; устранение0x1105 на конкретной заполненной NVS требует его установки и новых журналов.
+
 ## Результаты исходного кандидата8f01d78
 
 Локальная чистая интеграция прошла: весь native ASan/UBSan набор и строгие5 API-контракты, журнал и fault injection, Chromium/WebKit, Deslop Python/3 inlineJS, Cppcheck/Clang-Tidy host production-конфигураций. Логи зафиксированы в PROGRESS.md. Все исходные регрессионные сценарии сохранены; изменены ожидания там, где контракт теперь требует немедленного отсутствующего показания вместо старого значения и down-only safe rollback.

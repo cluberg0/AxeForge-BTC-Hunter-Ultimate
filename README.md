@@ -1,6 +1,6 @@
 # AxeForge BTC Hunter Ultimate — Gamma601
 
-Проверенный OTA для пользовательского испытания: [BIN 1.4.10-PROD-8f01d78](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-8f01d78/axeforge-gamma601-1.4.10-PROD-8f01d78.bin), [SHA256SUMS](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-8f01d78/SHA256SUMS.txt), [релиз с исходниками и документами](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-8f01d78). Физическая проверка 24–72 часа остаётся необходимой.
+Проверенный OTA для пользовательского испытания: [BIN 1.4.10-PROD-fe7ec11](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-fe7ec11/axeforge-gamma601-1.4.10-PROD-fe7ec11.bin), [SHA256SUMS](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-fe7ec11/SHA256SUMS.txt), [релиз с исходниками и документами](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-fe7ec11). Исправлены выявленные на8f01d78 проблемы хранения и ложного сетевого отката; повторная проверка заполненной NVS и24–72 часа на устройстве остаются необходимыми.
 
 Локальная интеграция Caveman: [установка, реально работающие функции и измерения токенов](tooling/caveman/README.md). Она не меняет прошивку, модель или глубину рассуждений.
 
