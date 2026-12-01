@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# The sole supported preparation path for production firmware and host tests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+project=${1:-project}
+if [ -e "$project" ]; then
+  echo "Refusing to overwrite $project; choose a fresh destination to preserve edits." >&2
+  exit 1
+fi
+mkdir -p "$project"
+project=$(realpath "$project")
+unzip -q AxeForge-ONESEARCH-build.zip -d "$project"
+(cd "$project" && bash scripts/prepare.sh)
+for script in fastsearch_overlay one_tuner_overlay single_tuner_ui single_tuner_js diagnostics_share single_tuner_backend one_tuner_recovery_v3 one_tuner_nvs_v3 one_tuner_nvs_v4 single_tuner_version single_tuner_validate single_tuner_browser_test fastsearch_regression; do
+  (cd "$project" && python3 "$root/$script.py" "$project")
+done
+for script in production_network production_nvs production_nvs_regression production_recovery production_journal production_ui production_useful production_hardening production_qa; do
+  (cd "$project" && python3 "$root/production/$script.py" "$project")
+done
+python3 scripts/provenance.py prepare "$project"
+python3 scripts/provenance.py verify "$project"

@@ -1,0 +1,129 @@
+// Included inside turbo's private namespace. Only verified points reach here.
+// Alternating NVS blobs preserve a previous valid generation across interrupted
+// writes. NVS remains responsible for its page-level power-loss guarantees.
+struct CompactArchive { uint32_t magic=0x43545034; Point points[4]{}; };
+struct DiskPoint {
+ uint16_t mhz,mv; float watts,ghs,useful_ghs; uint32_t time;
+ uint16_t cap,replies; float max_asic,max_vr,min_vin;
+};
+struct StoredArchive {
+ uint32_t magic; uint16_t version,bytes; uint32_t sequence,hardware;
+ float watts,amps; uint16_t maximum,cap; DiskPoint points[4]; uint32_t crc;
+};
+enum class StorageStage:unsigned { None,Open,Read,Integrity,Write,Commit,Readback,Deferred,Legacy };
+std::atomic<int> storage_error{0};
+std::atomic<StorageStage> storage_stage{StorageStage::None};
+std::atomic<uint32_t> storage_sequence{0},storage_free_entries{0},storage_revision{0};
+std::atomic<bool> storage_dirty{false},storage_fallback{false},storage_capacity{false};
+uint32_t storage_attempt_ms=0; bool storage_attempted=false; int storage_slot=-1;
+const char *storage_stage_name(){switch(storage_stage.load()){
+ case StorageStage::Open:return "open";case StorageStage::Read:return "read";
+ case StorageStage::Integrity:return "integrity";case StorageStage::Write:return "write";
+ case StorageStage::Commit:return "commit";case StorageStage::Readback:return "readback";
+ case StorageStage::Deferred:return "deferred";case StorageStage::Legacy:return "legacy_migration";
+ default:return "ok";
+}}
+uint32_t archive_crc(const void *data,size_t size){
+ uint32_t crc=0xffffffffu;auto *bytes=static_cast<const unsigned char*>(data);
+ for(size_t i=0;i<size;i++){crc^=bytes[i];for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^((crc&1)?0xedb88320u:0u);}
+ return ~crc;
+}
+Point from_disk(const DiskPoint &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
+DiskPoint to_disk(const Point &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
+bool stored_valid(const StoredArchive &s){
+ if(!supported()||s.magic!=0x41544635u||s.version!=5||s.bytes!=sizeof(s)||s.hardware!=0x06011370u||
+    !s.sequence||s.crc!=archive_crc(&s,offsetof(StoredArchive,crc))||
+    s.watts!=config.watts||s.amps!=config.amps||s.maximum!=config.maximum||s.cap!=config.cap)return false;
+ for(const auto &p:s.points)if(p.mhz&&(!turbo_math::valid(from_disk(p))||p.mhz>s.maximum||p.cap>s.cap))return false;
+ return true;
+}
+void storage_failure(StorageStage stage,esp_err_t e){
+ storage_stage=stage;storage_error=int(e);storage_capacity=(e==0x1105||e==0x110d);persisted=false;
+ ESP_LOGW("turbo","NVS %s failed: %s",storage_stage_name(),esp_err_to_name(e));
+}
+bool save(){
+ storage_dirty=true;persisted=false;
+ const auto now=uint32_t(esp_timer_get_time()/1000);
+ // At most one write attempt/minute, including retries. A new measurement
+ // remains in RAM until the next permitted checkpoint; never claim it saved.
+ if(storage_attempted&&uint32_t(now-storage_attempt_ms)<60000){
+  if(storage_error.load()==ESP_OK)storage_stage=StorageStage::Deferred;
+  return false;
+ }
+ StoredArchive next{};uint32_t revision=0;
+ {Guard g;if(!g.ok)return false;
+  next.magic=0x41544635u;next.version=5;next.bytes=sizeof(next);next.hardware=0x06011370u;
+  next.sequence=storage_sequence.load()+1;if(!next.sequence)next.sequence=1;
+  next.watts=config.watts;next.amps=config.amps;next.maximum=config.maximum;next.cap=config.cap;
+  for(const auto &pt:archive.points){
+   if(!turbo_math::valid(pt)||pt.mhz>config.maximum||pt.cap>config.cap)continue;
+   for(unsigned j=0;j<4;j++)if(pt.ghs>next.points[j].ghs){
+    for(unsigned k=3;k>j;k--)next.points[k]=next.points[k-1];
+    next.points[j]=to_disk(pt);break;
+   }
+  }
+  revision=storage_revision.load();
+ }
+ next.crc=archive_crc(&next,offsetof(StoredArchive,crc));
+ storage_attempted=true;storage_attempt_ms=now;
+ nvs_stats_t stats{};if(nvs_get_stats(nullptr,&stats)==ESP_OK)storage_free_entries=uint32_t(stats.free_entries);
+ nvs_handle_t h;esp_err_t e=nvs_open("af_turbo",NVS_READWRITE,&h);
+ if(e!=ESP_OK){storage_failure(StorageStage::Open,e);return false;}
+ const int slot=storage_slot==0?1:0;const char *key=slot?"map_v5b":"map_v5a";
+ e=nvs_set_blob(h,key,&next,sizeof(next));StorageStage failed=StorageStage::Write;
+ if(e==ESP_OK){failed=StorageStage::Commit;e=nvs_commit(h);}
+ if(e==ESP_OK){
+  failed=StorageStage::Readback;StoredArchive check{};size_t n=sizeof(check);
+  e=nvs_get_blob(h,key,&check,&n);
+  if(e==ESP_OK&&(n!=sizeof(check)||!stored_valid(check)||check.crc!=next.crc||check.sequence!=next.sequence))e=ESP_FAIL;
+ }
+ nvs_close(h);
+ if(e!=ESP_OK){storage_failure(failed,e);return false;}
+ storage_slot=slot;storage_sequence=next.sequence;storage_error=ESP_OK;
+ storage_stage=StorageStage::None;storage_capacity=false;storage_fallback=false;
+ {Guard g;if(!g.ok)return false;const bool current=storage_revision.load()==revision;storage_dirty=!current;persisted=current;}
+ return persisted.load();
+}
+void retry_storage(){
+ if(storage_dirty.load()&&(!storage_attempted||uint32_t(uint32_t(esp_timer_get_time()/1000)-storage_attempt_ms)>=60000))save();
+}
+void load_archive(nvs_handle_t h){
+ StoredArchive selected{};bool good=false,seen=false,fault=false;int selected_slot=-1;
+ for(int slot=0;slot<2;slot++){
+  StoredArchive record{};size_t n=sizeof(record);
+  const auto e=nvs_get_blob(h,slot?"map_v5b":"map_v5a",&record,&n);
+  if(e==ESP_ERR_NVS_NOT_FOUND)continue;
+  seen=true;
+  if(e!=ESP_OK){storage_failure(StorageStage::Read,e);fault=true;continue;}
+  if(n!=sizeof(record)||!stored_valid(record)){storage_failure(StorageStage::Integrity,ESP_FAIL);fault=true;continue;}
+  if(!good||int32_t(record.sequence-selected.sequence)>0){selected=record;selected_slot=slot;good=true;}
+ }
+ if(good){
+  for(unsigned i=0;i<4;i++)archive.points[i]=from_disk(selected.points[i]);
+  storage_slot=selected_slot;storage_sequence=selected.sequence;persisted=true;
+  storage_error=ESP_OK;storage_stage=StorageStage::None;storage_fallback=fault;return;
+ }
+ // Once a V5 archive exists, do not bypass a failed hardware/config binding
+ // by silently importing an unbound legacy map.
+ if(seen)return;
+ Archive legacy{};size_t n=sizeof(legacy);auto e=nvs_get_blob(h,"map",&legacy,&n);
+ bool migrated=false;
+ if(e==ESP_OK){
+  bool valid=n==sizeof(legacy)&&legacy.magic==archive.magic;
+  for(const auto &p:legacy.points)if(p.mhz&&!turbo_math::valid(p))valid=false;
+  if(valid){archive=legacy;migrated=true;}else storage_failure(StorageStage::Integrity,ESP_FAIL);
+ }else if(e!=ESP_ERR_NVS_NOT_FOUND)storage_failure(StorageStage::Read,e);
+ CompactArchive compact{};n=sizeof(compact);e=nvs_get_blob(h,"map_v4",&compact,&n);
+ if(e==ESP_OK){
+  bool valid=n==sizeof(compact)&&compact.magic==0x43545034;
+  for(const auto &p:compact.points)if(p.mhz&&!turbo_math::valid(p))valid=false;
+  if(valid){archive=Archive{};for(unsigned i=0;i<4;i++)archive.points[i]=compact.points[i];migrated=true;}
+  else storage_failure(StorageStage::Integrity,ESP_FAIL);
+ }else if(e!=ESP_ERR_NVS_NOT_FOUND)storage_failure(StorageStage::Read,e);
+ if(migrated){
+  // Legacy has no configuration identity. Keep only candidates within current
+  // limits and require a full live revalidation before a V5 write.
+  for(auto &p:archive.points)if(p.mhz>config.maximum||p.cap>config.cap)p=Point{};
+  persisted=false;storage_stage=StorageStage::Legacy;storage_error=ESP_OK;
+ }
+}

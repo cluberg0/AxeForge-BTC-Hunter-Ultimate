@@ -1,46 +1,38 @@
-# AxeForge FASTSEARCH FIXED · Gamma 601
+# AxeForge BTC Hunter Ultimate — Gamma601
 
-Исправление FASTSEARCH для Bitaxe Gamma 601, ESP32-S3, один BM1370. Основа: [AxeForge v1.4.10](https://github.com/IsSasoriDev/AxeForge/tree/v1.4.10), commit `e84c651c36a4b5f91c537577704245ded032592d`, GPL-3.0.
+Прошивка Bitaxe Gamma601, ESP32-S3, один BM1370. Исходная основа [AxeForge v1.4.10](https://github.com/IsSasoriDev/AxeForge/tree/v1.4.10), commit `e84c651c36a4b5f91c537577704245ded032592d`, GPL-3.0. Production-разработка продолжается от `fix/nvs-fastsearch-1105` без отката предыдущих исправлений.
 
-При достижении программного бюджета мощности поиск прекращает разгон и перебирает ранее измеренные кандидаты по производительности. Нужен запас по **пиковой** мощности не менее `max(0.5 W, 2% effectivePower)`, актуальные данные (не старше суток), подходящие температура и питание. Применение сохраняет порядок напряжение/частота. Кандидат проходит 120 секунд прогрева и 300 секунд измерения; проверяются ASIC-ошибки, производительность, датчики, питание и мощность. Неудачный кандидат исключается. Успешный переходит в HOLD с непрерывными защитными проверками. В HOLD возможен только повторно проверенный переход к меньшей частоте. Каждая пара частота/напряжение пробуется для закрепления один раз за поиск.
+FASTSEARCH — единственный автоматический контроллер Gamma. Короткий поиск не означает подтверждение: выбранная точка проходит полный прогрев/измерение и только затем HOLD. Восстановление сети и временной телеметрии проходит через безопасный режим, preflight, свежие измерения, ограниченный backoff и повторную VERIFY. Опасное питание, перегрев, аппаратная ошибка или ручная остановка не дают автоматического разрешения нового разгона.
 
-Физический предел мощности имеет отдельную причину `hardware_power`; перегрев, ток, питание, датчики, PLL и watchdog сохраняют аварийное поведение. Если кандидатов нет, применяется безопасный откат. Частота и напряжение кандидата не повышаются относительно точки, завершившей поиск. При смене режима допускается до двух секунд для обновления старого общего процента ASIC-ошибок; полное контрольное измерение всё равно проверяет ошибки. Остальные защиты активны постоянно.
+Карты V5 содержат до четырёх проверенных режимов с CRC/версиями/привязкой к аппаратуре и питанию, две чередующиеся копии и ограниченные записи. Ошибка flash не останавливает исправный майнинг. Настройки Wi-Fi, пулов и кошелька не стираются.
 
-Короткие пробы хранятся в RAM; в NVS записываются только полностью проверенные режимы. Сохранённые режимы после загрузки также требуют повторной проверки. Ошибка записи/commit не останавливает исправный ASIC: API сообщает `persisted:false` и `storageError`. Ошибки чтения и повреждённые данные также сообщаются явно. NVS не стирается; Wi-Fi, пулы и кошелёк не меняются. Сохраняются ручная настройка и один автоматический тюнер.
+В «Система» доступны «Скачать полный журнал» и «Отправить диагностику». `GET /api/diagnostics` потоково выдаёт ограниченный JSON: manifest, events, telemetry, fastsearch, system, nvs, network, crash. Он содержит измерения до аварийного отката и критические события предыдущего запуска при наличии checkpoint, без паролей и авторизации.
 
-API `totalSteps` считает все испытания, `trials` хранит последние 16 по порядку; интерфейс использует этот счётчик вместо обнулённого счётчика штатного тюнера.
+## Сборка и проверка
 
-## Воспроизведение
-
-Нужны ESP-IDF **5.3.2**, host g++, Node.js, mbedTLS/cJSON, PyYAML/jsonschema и Playwright. Существующий workflow [single-tuner-v2.yml](.github/workflows/single-tuner-v2.yml) выполняет весь конвейер и публикует OTA-артефакт; отдельный дублирующий workflow не добавлен.
+Единый источник последовательности патчей — [scripts/prepare.sh](scripts/prepare.sh). ZIP сохраняется как историческая закреплённая основа. Все конечные изменения находятся в отслеживаемых генераторах и `production/`; `project/upstream` — воспроизводимая производная. Не применяйте старую сокращённую последовательность overlay из архивных workflow.
 
 ```sh
-unzip -q AxeForge-ONESEARCH-build.zip -d project
-cd project
-bash scripts/prepare.sh
-python3 ../fastsearch_overlay.py .
-python3 ../one_tuner_overlay.py .
-python3 ../single_tuner_ui.py .
-python3 ../single_tuner_js.py .
-python3 ../single_tuner_backend.py .
-python3 ../one_tuner_recovery_v3.py .
-python3 ../one_tuner_nvs_v3.py .
-python3 ../single_tuner_version.py .
-python3 ../single_tuner_validate.py .
-python3 ../single_tuner_browser_test.py .
-python3 ../fastsearch_regression.py .
-bash scripts/test.sh
-python3 tests/browser.py
-BROWSER=webkit python3 tests/browser.py
-# После активации ESP-IDF 5.3.2:
+bash scripts/prepare.sh             # новый project/, существующий не перезаписывает
+bash scripts/test.sh                # фактический production C++, ASan/UBSan
+bash scripts/static_analysis.sh
+python3 scripts/architecture_audit.py project
+python3 project/tests/browser.py
+BROWSER=webkit python3 project/tests/browser.py
+# После активации ESP-IDF строго v5.3.2:
 bash scripts/build.sh
-python3 verify_image.py upstream/build_gamma/axeforge.bin
 ```
 
-`one_tuner_nvs_v3.py` применяет [fastsearch_fix.patch](fastsearch_fix.patch) к точным V3-исходникам и синхронизирует модуль для native-тестов с модулем реальной прошивки. `fastsearch_regression.py` добавляет регрессии к production-code harness из пакета. `upstream/` — воспроизводимая производная, не отдельная копия исходников в Git.
+Native зависимости: g++, make, mbedTLS, cJSON, Python PyYAML/jsonschema, Node.js. Browser: Playwright1.58.2, Chromium/WebKit. Версии Deslop и индексаторов закреплены в [production workflow](.github/workflows/single-tuner-v2.yml). Проверяется реальный JS конечного HTML; фиктивные исходники не создаются. Cppcheck/Clang-Tidy проверяют production/native-конфигурацию. Тесты и сборка сверяют отпечатки исходников и зеркала turbo/UI.
 
-## OTA
+Версия `1.4.10-PROD-<SHA7>`, имя BIN и manifest привязаны к сборочному коммиту. `build-manifest.json` фиксирует дату, SHA256 входов/образа и размер. Устаревшие workflow остановлены с объяснением; публикации BIN из фиксированных старых run больше нет.
 
-Готовый файл релиза: **`axeforge-gamma-FASTSEARCH-FIXED-OTA.bin`**, версия `1.4.10-FASTSEARCH-FIXED`. Это app image для OTA, а не полный flash image; ZIP, bootloader и partition table в OTA загружать не нужно. Контрольная сумма приложена к релизу. Установка через «Система → OTA» сохраняет настройки. Для отката используйте ранее работавший OTA BIN тем же способом.
+## Установка и границы проверки
 
-Программные и браузерные тесты, сборка и проверка образа не являются испытанием на физическом устройстве. Физическая стабильность и круглосуточная работа в этой сессии не проверялись.
+- [OTA с iPhone и откат](OTA_UPDATE.md)
+- [Изменения](CHANGELOG.md)
+- [Фактические проверки и ограничения](TEST_REPORT.md)
+- [Ход работы и ссылки на CI](PROGRESS.md)
+- [Физическое испытание 24–72 часа](HARDWARE_TEST_PLAN.md)
+
+Не прошивайте ZIP или таблицу разделов через OTA. Результат CI — кандидат для пользовательского испытания, а не доказанная физическая стабильность. Исторические 838MHz/1230mV и 800MHz/1210mV не являются гарантированными настройками и не применяются вслепую. Максимум исследования 1000MHz/1300mV не отключает ограничения тока, напряжения, вентилятора и температур.

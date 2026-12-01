@@ -1,0 +1,56 @@
+# AXEFORGE production development — 2026-11-30
+
+## Verified baseline
+
+- Repository: https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate
+- Target branch: `fix/nvs-fastsearch-1105`, initial HEAD `926f05f7af4b43e34215412765d5d891872b69a0` (remote refs fetched at start).
+- All remote branch tips inspected. Other iOS branches are unrelated. No useful firmware commits reverted.
+- Latest failed run: https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46147728355 — native tests pass, prepared-web Deslop fails before browser/build because inline HTML JavaScript was never extracted into a JS project.
+- Newer verified baseline success than supplied seed: https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46088856672 at `77ccef0c2f74e166d903524e6bd6dee8898c6b10`; artifacts still available at audit time. They are not the new deliverable.
+- Extracted ZIP and applied every production overlay in workflow order. Upstream pinned `e84c651c36a4b5f91c537577704245ded032592d`, ESP-IDF 5.3.2, Gamma601 ESP32-S3/BM1370.
+
+## Confirmed defects and integration ownership
+
+- Recovery: Telemetry is fatal-latched while automatic retry handles only Network. All sensor faults share one code. Recovery agent owns guarded FSM, diagnostic causes and startup verify/hold.
+- Persistence: compact map_v4 has no CRC/backup. NVS agent owns dual-slot bound archive and flash retry/error stages.
+- Diagnostics: existing download only filtered current-boot text; journal agent owns bounded structured RAM/critical flash events and streaming export.
+- UI: UI agent owns visible System download/share and Russian state rendering; Chromium/WebKit automation.
+- Pipeline: multiple outdated overlay chains and fixed-old-run release publisher. Pipeline agent owns one prepare/test/build entry point, Deslop real JS extraction, stale workflow guards and artifact provenance.
+- QA: independent production-code safety review, native sanitizer regressions and simulated faults; root owns integration/network/session audit and final artifact verification.
+
+## Executed checks
+
+- Existing complete patch chain applies cleanly; existing single tuner validation and JS syntax pass.
+- New production Stratum readiness harness: PASS ASan/UBSan, authorization, subscribed state, missing/stale/future jobs, lock timeout, invalid indices, simulated 72h churn.
+- Original current-session readiness did not require successful V1 authorization; fixed in final network overlay. No search can rely solely on a TCP socket being connected.
+
+## Current constraints
+
+- No physical Bitaxe attached; address 192.168.31.110 is user's private LAN. Physical fault injection, electrical calibration, iPhone hardware, power-loss OTA and 24–72h stability cannot be certified here.
+- Local environment has no ESP-IDF initially. GitHub Actions is authenticated and is the intended pinned ESP-IDF build path.
+- Local host native/browser packages installed in user sysroot if system package helper unavailable.
+
+Work is in progress. No new BIN has yet been built or labelled ready.
+
+## Integration update — 2026-12-01
+
+- Production modules now under `production/`; root `scripts/prepare.sh` owns exact network→NVS→regressions→recovery→journal→UI→useful work→hardening→QA order.
+- Implemented actual authorized/fresh Stratum readiness, detailed telemetry causes and recovery FSM, archive VERIFY→HOLD, six-hour full-watch map refresh, persistent USER_STOP.
+- V5 archive uses two CRC/config-bound records and read-back; complete actual Turbo harness passed sanitizer fault scenarios during module development.
+- Journal:64 RAM events/128 samples/4 critical records; pre-fault telemetry, RTC + hourly dual-slot flash checkpoint, reset cause/heap/tasks/PLL/network/OTA. Streamed JSON stress export135334bytes, memory independent of full JSON size.
+- Full existing Chromium and WebKit suites plus new production download/share/status checks passed on final UI module (`/workspace/ui-chromium-final.log`, `/workspace/ui-webkit-final.log`). Actual iPhone remains untested.
+- Pinned Deslop fork0.1.6 commit `acb918de6bc44d3add02840b6a6e450e30c00636`; GitHub confirms fork parent/source deterministic-machines/deslop-please. Python and all3 actual embedded JS scripts pass without suppressions. No TypeScript sources exist, so no false TS invocation.
+- Local Cppcheck and Clang-Tidy actual Turbo checks passed critical analyzer gate; optional JSON pointers now explicitly guarded. Style warnings remain visible in evidence.
+- Clean integration caught missing journal sink in extracted OTA harness; fixed installer preserves actual OTA validation and mocks event sink only; real journal tested separately.
+- Independent second review found begin/preflight rollback race, stale restore re-selection, and late critical-latch precedence; fixes and extra regressions are being integrated before build.
+- Disabled six obsolete firmware workflows on GitHub (`disabled_manually`), including the fixed-old-run publisher, so the default branch cannot dispatch stale OTA publication. Unrelated iOS workflows untouched; production workflow420985405 remains enabled.
+- No new OTA image yet. Next gates: fresh full integration, commit/push, ESP-IDF5.3.2 CI, image/partition/SHA and exact-source artifact verification.
+
+## Local integration gates passed — 2026-12-01 00:30 UTC
+
+- Fresh full native suite (`/workspace/integration-final4-native.log`) PASS: actual controller, strict5 API contracts, PLL7201 vectors,4096 trial history,256 flash-failure sequences, dual-copy CRC/torn writes, telemetryNaN/Inf/freshness, queued-start/down-only rollback, archive rejection/fresh search,1000 duplicate fault edges,1600 apply-fault cases,100000 backoff faults,72h failover simulation and4096 bad/good sensor samples. ASan/UBSan/LSan enabled where harness supports them.
+- Final Chromium and WebKit full suites PASS, including local HTTP download, manifest parsing, optional share gesture and size bound, narrow layouts and explicit unverified-candidate label.
+- Deslop pinned Python+3 real inlineJS PASS; Cppcheck and Clang-Tidy native production Turbo/journal critical analyzer checks PASS. Style warnings remain visible, not suppressed.
+- Legacy tests expecting retained stale values were updated to require immediate NaN/freshness0; legacy fallback expectation updated to down-only safe525. Existing failure scenarios retained.
+- Critical/manual fault latch survives late soft stops; pending start health race handled; archived pair quarantine clears only at controller boot; PSU must be verified before auto search. Software Power/Useful re-evaluation uses30–120min, separate from2–10min network/telemetry. Three ASIC-error attempts counted independently.
+- Firmware/source freeze ready for commit and pinned ESP-IDF CI. Local ESP32 binary compilation has not been claimed.

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Fault-inject the compiled production journal, including HTTP streaming/NVS."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+project = Path(sys.argv[1] if len(sys.argv) > 1 else "project").resolve()
+with tempfile.TemporaryDirectory(prefix="axeforge-journal-") as tmp:
+    root = Path(tmp)
+    stubs = {
+        "core/state.h": f'#include "{project}/upstream/main/core/state.h"\n',
+        "core/board_config.h": "#pragma once\n#define AF_NUM_ASICS 1\n",
+        "core/settings.h": "#pragma once\n#include <cstdint>\nstruct Settings{uint16_t freq_mhz=525;};namespace settings{Settings&get();}\n",
+        "asic/bm13xx.h": "#pragma once\nnamespace asic{float frequency();bool pll_supported(float,float&);}\n",
+        "net/wifi.h": "#pragma once\nnamespace wifi{bool connected();}\n",
+        "stratum/pools.h": "#pragma once\n#include <cstdint>\nnamespace pools{uint32_t session_id(int);}\n",
+        "esp_attr.h": "#pragma once\n#define RTC_NOINIT_ATTR\n",
+        "esp_system.h": "#pragma once\n#include <cstdint>\nenum{ESP_RST_POWERON=1,ESP_RST_PANIC=4,ESP_RST_INT_WDT=5,ESP_RST_TASK_WDT=6,ESP_RST_WDT=7,ESP_RST_BROWNOUT=9};int esp_reset_reason();uint32_t esp_get_free_heap_size();uint32_t esp_get_minimum_free_heap_size();\n",
+        "esp_random.h": "#pragma once\n#include <cstdint>\nuint32_t esp_random();\n",
+        "esp_heap_caps.h": "#pragma once\n#include <cstddef>\n#include <cstdint>\nint heap_caps_register_failed_alloc_callback(void(*)(size_t,uint32_t,const char*));\n",
+        "freertos/task.h": "#pragma once\nunsigned uxTaskGetNumberOfTasks();unsigned uxTaskGetStackHighWaterMark(void*);void vTaskDelay(unsigned);int xTaskCreate(void(*)(void*),const char*,unsigned,void*,int,void*);\n",
+        "esp_app_desc.h": "#pragma once\n#include <cstdint>\nstruct esp_app_desc_t{char version[32],date[16],time[16],idf_ver[32];uint8_t app_elf_sha256[32];};const esp_app_desc_t*esp_app_get_description();\n",
+    }
+    for name, text in stubs.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    harness = root / "journal.cpp"
+    harness.write_text(r'''
+#include <cassert>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <string>
+#include <vector>
+#include "core/journal.cpp"
+MinerState g_state{};
+namespace settings{Settings&get(){static Settings s;return s;}}
+static int64_t clock_us=30000000;
+int64_t esp_timer_get_time(){return clock_us;}
+uint32_t esp_random(){return 0x12345678;}
+int esp_reset_reason(){return ESP_RST_POWERON;}
+uint32_t esp_get_free_heap_size(){return 100000;}
+uint32_t esp_get_minimum_free_heap_size(){return 80000;}
+int heap_caps_register_failed_alloc_callback(void(*)(size_t,uint32_t,const char*)){return 0;}
+unsigned uxTaskGetNumberOfTasks(){return 14;}
+unsigned uxTaskGetStackHighWaterMark(void*){return 1024;}
+void vTaskDelay(unsigned){}
+int xTaskCreate(void(*)(void*),const char*,unsigned,void*,int,void*){return pdPASS;}
+const esp_app_desc_t*esp_app_get_description(){static esp_app_desc_t d{"candidate-test","Dec 01 2026","12:01:00","v5.3.2",{1}};return &d;}
+namespace asic{float frequency(){return float(g_state.freq_mhz);}bool pll_supported(float f,float&a){a=f;return true;}}
+namespace pools{uint32_t session_id(int i){return unsigned(i+10);}}
+namespace wifi{bool connected(){return true;}}
+namespace turbo {
+bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
+RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"stale_power","telemetry"};}
+bool archive_persisted(){return false;}int archive_storage_error(){return 0x1105;}const char*archive_storage_stage(){return "write";}
+unsigned archive_snapshot(Point *p,unsigned count){if(!count)return 0;*p=Point{800,1210,24,1634,1600,1700000000,30,200,55,60,5};return 1;}
+}
+static std::map<std::string,std::vector<unsigned char>> saved,pending;
+static bool fail_open=false,fail_write=false,fail_commit=false,fail_send=false;
+static unsigned writes=0,commits=0,chunks=0,max_chunk=0;static std::string output;
+int nvs_open(const char*ns,int,nvs_handle_t*h){assert(!strcmp(ns,"af_journal"));if(fail_open)return ESP_FAIL;*h=1;return ESP_OK;}
+int nvs_get_blob(nvs_handle_t,const char*k,void*p,size_t*n){auto it=saved.find(k);if(it==saved.end())return ESP_ERR_NVS_NOT_FOUND;if(*n<it->second.size())return ESP_FAIL;*n=it->second.size();memcpy(p,it->second.data(),*n);return ESP_OK;}
+int nvs_set_blob(nvs_handle_t,const char*k,const void*p,size_t n){++writes;if(fail_write)return ESP_FAIL;auto*b=static_cast<const unsigned char*>(p);pending[k]={b,b+n};return ESP_OK;}
+int nvs_commit(nvs_handle_t){++commits;if(fail_commit)return ESP_FAIL;for(auto&p:pending)saved[p.first]=p.second;return ESP_OK;}
+void nvs_close(nvs_handle_t){pending.clear();}
+int nvs_get_stats(const char*,nvs_stats_t*s){s->used_entries=40;s->free_entries=100;s->total_entries=140;return ESP_OK;}
+int httpd_resp_send_chunk(httpd_req_t*,const char*b,int n){++chunks;if(fail_send)return ESP_FAIL;assert(n>=0&&n<=1024);if(unsigned(n)>max_chunk)max_chunk=unsigned(n);if(b)output.append(b,size_t(n));return ESP_OK;}
+int httpd_resp_set_type(httpd_req_t*,const char*){return ESP_OK;}
+int httpd_resp_set_hdr(httpd_req_t*,const char*,const char*){return ESP_OK;}
+int main(){
+ using namespace journal_data;
+ Ring<int,8> ring;int value=0;
+ for(unsigned i=0;i<100000;++i)ring.push(int(i));
+ assert(ring.count==8&&!ring.at(1,value)&&ring.at(99999,value)&&value==99999);
+ ring={};ring.next=UINT32_MAX-3;for(unsigned i=0;i<16;++i)ring.push(int(i));
+ assert(ring.count==8&&ring.at(ring.next-1,value)&&value==15&&!ring.at(ring.next-9,value));
+ Checkpoint valid_checkpoint;seal(valid_checkpoint);assert(valid(valid_checkpoint));
+ auto *raw=reinterpret_cast<unsigned char*>(&valid_checkpoint);
+ for(size_t i=0;i<sizeof(valid_checkpoint);++i){raw[i]^=1;assert(!valid(valid_checkpoint));raw[i]^=1;}
+ g_state.status=SysStatus::Mining;g_state.time_synced=true;g_state.tuner.phase=TunerPhase::Measuring;g_state.tuner.trial_freq=838;
+ g_state.freq_mhz=838;g_state.core_mv=1230;g_state.pin=25.3f;g_state.vin=5.1f;g_state.vout=1.23f;
+ g_state.iin=4.96f;g_state.iout=19;g_state.chip_temp_max=56;g_state.vr_temp=63;
+ g_state.telemetry_ms=30000;g_state.hash_counter_ms=29000;g_state.power_sample_ms=28000;
+ journal::start();journal::record(journal::Code::Transition,journal::Level::Error,3,8,"telemetry");
+ const auto &fault=journal::critical.events[journal::critical.count-1];
+ assert(fault.sample.actual_mhz==838&&fault.sample.requested_mhz==838&&fault.sample.watts==25.3f);
+ assert(fault.sample.recovery_attempt==3&&fault.sample.archive_error==0x1105);
+ g_state.freq_mhz=525;g_state.tuner.trial_freq=525;g_state.pin=14;
+ journal::persist_if_due();assert(writes==1&&saved.size()==1&&journal::storage_error==0);
+ journal::record(journal::Code::Sensors,journal::Level::Error,6,0,"sensor_loss");
+ journal::persist_if_due();assert(writes==1); // hourly write budget
+ clock_us+=3600000000LL;fail_commit=true;journal::persist_if_due();
+ assert(writes==2&&saved.size()==1&&journal::storage_stage==5);
+ fail_commit=false;journal::persist_if_due();assert(writes==2); // failure backoff
+ clock_us+=3600000000LL;journal::persist_if_due();assert(writes==3&&saved.size()==2);
+ // Physical power loss discards RTC and an interrupted/corrupt newest slot.
+ saved["critical_b"][30]^=1;memset(journal::rtc_checkpoint,0,sizeof(journal::rtc_checkpoint));
+ journal::critical={};journal::load();assert(journal::active_slot==0&&journal_data::valid(journal::critical));
+ assert(journal::critical.events[journal::critical.count-1].sample.actual_mhz==838);
+ // A backwards UTC correction or unsynchronized early reboot must not turn
+ // the flash budget into one write per reboot.
+ const unsigned prior_writes=writes;const auto saved_clock=clock_us;
+ journal::last_flash_ms=0;journal::last_saved_utc=journal::utc_now()+3600;
+ journal::record(journal::Code::Sensors,journal::Level::Error,6,0,"clock_rollback");
+ journal::persist_if_due();assert(writes==prior_writes);
+ journal::last_saved_utc=0;g_state.time_synced=false;clock_us=30000000;
+ journal::persist_if_due();assert(writes==prior_writes);
+ g_state.time_synced=true;clock_us=saved_clock;
+ // RTC retains a pre-fault event across an immediate software/watchdog reset.
+ journal::record(journal::Code::Emergency,journal::Level::Fatal,2,5,"vin_drop");
+ auto rtc_generation=journal::critical.generation;journal::critical={};journal::load();assert(journal::critical.generation==rtc_generation);
+ // Full-capacity export, including NaN/Inf, has valid JSON and bounded chunks.
+ for(unsigned i=0;i<4096;++i){g_state.pin=i%2?std::numeric_limits<float>::quiet_NaN():std::numeric_limits<float>::infinity();journal::record(journal::Code::Transition,journal::Level::Info,i,i+1,"search");}
+ for(unsigned i=0;i<4096;++i)journal::telemetry.push(journal::sample());
+ httpd_req_t request{};assert(journal::download(&request)==ESP_OK&&max_chunk==1024);
+ assert(output.find("\"watts\":null")!=std::string::npos&&output.find("SSID")==std::string::npos);
+ std::cout<<output;
+ output.clear();chunks=0;fail_send=true;assert(journal::download(&request)==ESP_FAIL&&chunks==1);
+ return 0;
+}
+''')
+    executable = root / "journal-test"
+    command = [
+        "g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g",
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
+        f"-I{root}", f"-I{project / 'tests/stubs'}", f"-I{project / 'upstream/main'}",
+        str(harness), "-o", str(executable),
+    ]
+    if os.environ.get("AXEFORGE_JOURNAL_STATIC") == "1":
+        (project / "reports").mkdir(parents=True, exist_ok=True)
+        analysis = subprocess.run(["clang-tidy", str(project / "upstream/main/core/journal.cpp"),
+                                   "-checks=clang-analyzer-*,bugprone-*", "-warnings-as-errors=clang-analyzer-*",
+                                   "--", "-std=c++17", f"-I{root}", f"-I{project / 'tests/stubs'}",
+                                   f"-I{project / 'upstream/main'}"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        (project / "reports/clang-tidy-journal.txt").write_text(analysis.stdout)
+        print(analysis.stdout)
+        analysis.check_returncode()
+        sys.exit(0)
+    subprocess.run(command, check=True)
+    result = subprocess.run([str(executable)], capture_output=True, text=True)
+    if result.returncode:
+        sys.stderr.write(result.stderr)
+        result.check_returncode()
+    document = json.loads(result.stdout)
+    assert len(document["events"]) == 64
+    assert len(document["telemetry"]) == 128
+    assert document["system"]["firmwareVersion"] == "candidate-test"
+    assert document["fastsearch"]["confirmedPoints"][0]["frequency"] == 800
+    assert document["nvs"]["archiveError"] == 0x1105
+    assert any(e["telemetry"]["actualMHz"] == 838 for e in document["crash"]["criticalEvents"])
+    assert all(e["telemetry"]["watts"] is None for e in document["events"])
+    print(f"Journal actual-production ASan/UBSan: ring rollover, 4096 events/samples, pre-fault telemetry, RTC reset, dual-slot corruption, commit failure/backoff, reboot/UTC flash budget, redaction, NaN/Inf JSON, streaming disconnect PASS ({len(result.stdout)} export bytes)")
