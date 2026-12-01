@@ -60,3 +60,11 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Source commit `986c761b64c9b75ac4b6fbea57026d67863e513d`, run https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46545747139 .
 - Native/static/Deslop gates PASS on GitHub runner. Browser dependency setup failed: Python playwright1.58.2 does not exist (Node/package version confusion); no firmware compilation occurred.
 - Correct pin is1.62.0, verified via installed local Python metadata and package index. All successful local browser runs used1.62.0. Workflow/documentation corrected; firmware source payload unchanged.
+
+## CI iteration2 and final Stratum fix
+
+- Run https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46545987774 at `d45935bec585ca8a7c27a9904d3808c825674819`: native/static/Deslop/Chromium/WebKit PASS; ESP-IDF5.3.2 compilation PASS and image verification PASS (intermediate2019568bytes, not distributed).
+- Target Cppcheck2.7 caught uninitialized Stream buffer and unnecessary printf arguments in the baseline note wrapper. Initialized the bounded buffer and replaced the wrapper with arity0/1/2 float overloads, preserving numeric conversion and avoiding suppressions.
+- Final network audit found jobs-without-share-replies can keep a TCP session alive indefinitely. Added current-session missing/failed observer in the real V1 reader, per-pool deduplicated reconnect without tasknotify/config-epoch bypass, and pre-fallback `pool_reply_timeout` event. Diagnostic export includes missingReplies/failedSubmissions.
+- Fresh `/workspace/session-recovery-final`: full native/strictAPI/ASan/UBSan, reply observer+100000duplicates+session baseline+isolation, journal135499byte bounded export, Deslop and host static gates PASS. Existing Chromium/WebKit bytes unchanged from successful CI.
+- Target Cppcheck now analyzes the resolved compile database of Turbo, tuner, journal and Stratum pools inside the IDF container. Next CI must pass all gates before release.

@@ -13,3 +13,31 @@ for name in ("action", "confirm"):
 file.write_text(source)
 (root / "overlay/main/core/turbo.cpp").write_text(source)
 print("Explicit optional JSON object/string null guards installed")
+
+# Preserve the original float coercion for %.0f call sites, but pass exactly
+# the number of arguments each overload accepts. Literal messages never enter
+# the printf-format path. This also works with the target Cppcheck2.7 parser.
+p = root / "upstream/main/core/tuner.cpp"
+text = p.read_text()
+old = """static void note(const char *fmt, float a = 0, float b = 0)
+{
+    snprintf(g_state.tuner.note, sizeof(g_state.tuner.note), fmt, a, b);
+    ESP_LOGI(TAG, "%s", g_state.tuner.note);
+}"""
+new = """static void note(const char *message)
+{
+    snprintf(g_state.tuner.note, sizeof(g_state.tuner.note), "%s", message);
+    ESP_LOGI(TAG, "%s", g_state.tuner.note);
+}
+static void note(const char *fmt, float a)
+{
+    snprintf(g_state.tuner.note, sizeof(g_state.tuner.note), fmt, double(a));
+    ESP_LOGI(TAG, "%s", g_state.tuner.note);
+}
+static void note(const char *fmt, float a, float b)
+{
+    snprintf(g_state.tuner.note, sizeof(g_state.tuner.note), fmt, double(a), double(b));
+    ESP_LOGI(TAG, "%s", g_state.tuner.note);
+}"""
+assert text.count(old) == 1
+p.write_text(text.replace(old, new, 1))

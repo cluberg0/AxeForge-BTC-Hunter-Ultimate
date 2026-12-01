@@ -14,11 +14,11 @@ def main():
     if not database.is_file():
         raise ValueError("Build ESP-IDF firmware before target static analysis")
     commands = json.loads(database.read_text())
-    modules = {"turbo.cpp", "tuner.cpp", "journal.cpp"}
+    modules = {"main/core/turbo.cpp", "main/core/tuner.cpp", "main/core/journal.cpp", "main/stratum/pools.cpp"}
     selected = [entry for entry in commands
-                if Path(entry["file"]).name in modules and "/main/core/" in entry["file"]]
-    if {Path(entry["file"]).name for entry in selected} != modules:
-        raise ValueError("Actual compile database is missing a production controller/journal module")
+                if any(entry["file"].endswith("/"+module) for module in modules)]
+    if len(selected) != len(modules):
+        raise ValueError("Actual compile database is missing a production controller/journal/Stratum module")
     for entry in selected:
         if not Path(entry["file"]).is_file() or not Path(entry["directory"]).is_dir():
             raise ValueError("Run target analysis in the ESP-IDF build container; compile paths are unavailable")

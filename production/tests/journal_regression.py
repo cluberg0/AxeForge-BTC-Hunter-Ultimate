@@ -13,6 +13,7 @@ with tempfile.TemporaryDirectory(prefix="axeforge-journal-") as tmp:
     stubs = {
         "core/state.h": f'#include "{project}/upstream/main/core/state.h"\n',
         "core/board_config.h": "#pragma once\n#define AF_NUM_ASICS 1\n",
+        "core/hunter.h": "#pragma once\n#include <cstdint>\nnamespace hunter{struct WorkSnapshot{uint32_t missing=0,failed=0;};WorkSnapshot work_snapshot(int);}\n",
         "core/settings.h": "#pragma once\n#include <cstdint>\nstruct Settings{uint16_t freq_mhz=525;};namespace settings{Settings&get();}\n",
         "asic/bm13xx.h": "#pragma once\nnamespace asic{float frequency();bool pll_supported(float,float&);}\n",
         "net/wifi.h": "#pragma once\nnamespace wifi{bool connected();}\n",
@@ -55,6 +56,7 @@ const esp_app_desc_t*esp_app_get_description(){static esp_app_desc_t d{"candidat
 namespace asic{float frequency(){return float(g_state.freq_mhz);}bool pll_supported(float f,float&a){a=f;return true;}}
 namespace pools{uint32_t session_id(int i){return unsigned(i+10);}}
 namespace wifi{bool connected(){return true;}}
+namespace hunter{WorkSnapshot work_snapshot(int i){return {unsigned(i+3),unsigned(i+7)};}}
 namespace turbo {
 bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
 RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"stale_power","telemetry"};}
@@ -154,6 +156,8 @@ int main(){
     assert document["system"]["firmwareVersion"] == "candidate-test"
     assert document["fastsearch"]["confirmedPoints"][0]["frequency"] == 800
     assert document["nvs"]["archiveError"] == 0x1105
+    assert document["network"]["pools"][0]["missingReplies"] == 3
+    assert document["network"]["pools"][0]["failedSubmissions"] == 7
     assert any(e["telemetry"]["actualMHz"] == 838 for e in document["crash"]["criticalEvents"])
     assert all(e["telemetry"]["watts"] is None for e in document["events"])
     print(f"Journal actual-production ASan/UBSan: ring rollover, 4096 events/samples, pre-fault telemetry, RTC reset, dual-slot corruption, commit failure/backoff, reboot/UTC flash budget, redaction, NaN/Inf JSON, streaming disconnect PASS ({len(result.stdout)} export bytes)")

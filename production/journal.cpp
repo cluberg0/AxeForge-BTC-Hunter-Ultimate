@@ -2,6 +2,7 @@
 #include "core/journal_data.h"
 #include "core/state.h"
 #include "core/settings.h"
+#include "core/hunter.h"
 #include "core/turbo.h"
 #include "asic/bm13xx.h"
 #include "stratum/pools.h"
@@ -85,7 +86,7 @@ const char *stage_text(int v) { static const char *const a[] = {"ok", "open", "r
 // One bounded buffer, independent of total diagnostic size. No cJSON tree or
 // concatenated log allocation. A disconnected client stops the export promptly.
 class Stream {
-    httpd_req_t *req; char bytes[1024]; size_t used = 0;
+    httpd_req_t *req; char bytes[1024]{}; size_t used = 0;
     esp_err_t status = ESP_OK;
 public:
     explicit Stream(httpd_req_t *r) : req(r) {}
@@ -261,7 +262,9 @@ esp_err_t download(httpd_req_t *req) {
     o.text("},\"network\":{\"pools\":[");
     for (unsigned i = 0; i < AF_POOLS; ++i) {
         const auto &p = g_state.pools[i];
-        o.format("%s{\"index\":%u,\"enabled\":%s,\"connected\":%s,\"workPercent\":%u,\"jobs\":%lu,\"accepted\":%lu,\"rejected\":%lu}", i ? "," : "", i, p.enabled ? "true" : "false", p.connected ? "true" : "false", unsigned(p.work_pct), (unsigned long)p.jobs, (unsigned long)p.accepted, (unsigned long)p.rejected);
+        const auto ledger = hunter::work_snapshot(int(i));
+        o.format("%s{\"index\":%u,\"enabled\":%s,\"connected\":%s,\"workPercent\":%u,\"jobs\":%lu,\"accepted\":%lu,\"rejected\":%lu", i ? "," : "", i, p.enabled ? "true" : "false", p.connected ? "true" : "false", unsigned(p.work_pct), (unsigned long)p.jobs, (unsigned long)p.accepted, (unsigned long)p.rejected);
+        o.format(",\"missingReplies\":%lu,\"failedSubmissions\":%lu}", (unsigned long)ledger.missing, (unsigned long)ledger.failed);
     }
     Checkpoint c{}; portENTER_CRITICAL(&mux); c = critical; portEXIT_CRITICAL(&mux);
     o.text("]},\"crash\":{\"criticalEvents\":[");

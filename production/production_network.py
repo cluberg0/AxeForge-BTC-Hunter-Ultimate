@@ -41,9 +41,42 @@ once('''bool ready(int i)
     xSemaphoreGive(p.lock);
     return available;
 }''')
+# The V1 transport must recover when jobs arrive but share replies do not.
+# A per-session baseline excludes disconnect cleanup from the next session.
+once('static void run_v1(Pool &p, const PoolCfg &cfg)', '''static bool replies_failed(Pool &p,const hunter::WorkSnapshot &baseline)
+{
+    const auto current=hunter::work_snapshot(p.idx);
+    if(current.failed==baseline.failed&&current.missing==baseline.missing)return false;
+    pools::request_reconnect(p.idx);
+    return true;
+}
+
+static void run_v1(Pool &p, const PoolCfg &cfg)''')
+once('    p.bad_subscribe = false;\n    while (!p.restart && !p.bad_subscribe) {', '''    p.bad_subscribe = false;
+    const auto reply_baseline=hunter::work_snapshot(p.idx);
+    while (!p.restart && !p.bad_subscribe) {
+        if(replies_failed(p,reply_baseline))break;''')
+once('uint32_t session_id(int i){return i>=0&&i<AF_MAX_POOLS?s_pools[i].session.load():0;}', '''uint32_t session_id(int i){return i>=0&&i<AF_MAX_POOLS?s_pools[i].session.load():0;}
+void request_reconnect(int i)
+{
+    if(i<0||i>=AF_MAX_POOLS)return;
+    Pool &p=s_pools[i];
+    if(!g_state.pools[i].connected||p.restart.exchange(true))return;
+    net_health::error(i,net_health::Error::Read);
+    set_status(p,"Share replies missing; reconnecting");
+    // Do not notify the task or change config_epoch: either would skip the
+    // ordinary 2..60 second transport backoff. The reader uses a bounded 200ms poll.
+}''')
 p.write_text(s)
+header=root/'upstream/main/stratum/pools.h'
+h=header.read_text()
+assert h.count('uint32_t session_id(int pool);')==1
+header.write_text(h.replace('uint32_t session_id(int pool);','uint32_t session_id(int pool);\nvoid request_reconnect(int pool);',1))
 # This harness compiles the actual production ready() body and injects each
 # constituent session failure. It does not maintain a second readiness policy.
 test = Path(__file__).with_name('network_ready_test.py').read_text()
 (root / 'tests/network_ready.py').write_text(test)
-print('Stratum readiness: authorized + fresh current job, bounded lock and invalid slot guards')
+(root/'tests/network_replies.py').write_text(Path(__file__).with_name('network_replies_test.py').read_text())
+test_runner=root/'scripts/test.sh'
+test_runner.write_text(test_runner.read_text()+'\npython3 tests/network_replies.py\n')
+print('Stratum readiness: authorization/fresh jobs; per-session missing-reply recovery preserves transport backoff')
