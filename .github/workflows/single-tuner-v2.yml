@@ -1,6 +1,15 @@
 name: Production Gamma 601 OTA
 on:
   workflow_dispatch:
+    inputs:
+      publish_run:
+        description: 'Publish an existing successful production run; empty builds firmware'
+        required: false
+        type: string
+      source_sha:
+        description: 'Exact 40-character source commit of publish_run'
+        required: false
+        type: string
   push:
     branches: ['fix/nvs-fastsearch-1105']
     paths:
@@ -17,6 +26,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   gamma:
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -90,3 +100,23 @@ jobs:
             project/architecture-audit/source-manifest.json
             project/build-provenance.json
           if-no-files-found: warn
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUBLISH_RUN: ${{ inputs.publish_run }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact successful artifacts and publish prerelease
+        run: |
+          python3 -m unittest discover -s tooling/releases -p 'test_publish_verified.py'
+          python3 tooling/releases/publish_verified.py

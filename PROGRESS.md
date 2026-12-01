@@ -93,3 +93,10 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Telemetry and cache warming disabled before CLI use. Browse and benchmark tests used network namespaces without external routes; no paid API calls. Codex configuration/hooks fingerprints stayed unchanged.
 - Read Less25.29%, native-test summary18.17%, fullJSONminification5.31% under independent o200k_base counting; byte-exact retrieval verified. Negative RLE/Blocks results and empty Waste Fixes history are recorded rather than hidden.
 - Scoped validation:10 adapter unit tests and12 benchmark cases. No firmware source changes or firmware rebuilds belong to this integration.
+
+## Verified publication through Actions
+
+- Added an optional publication-only dispatch to the existing production workflow. It skips compilation and uses a write token only in the publish job; no firmware inputs changed.
+- Publisher checks the exact successful source run, repository, branch, workflow and all production gates, rejects expired/duplicate artifacts, verifies current firmware input hashes, OTA image/SHA/manifest and every bundled compiler input. Existing tags and remote asset digests must match before the draft becomes a prerelease; latest stable is preserved.
+- Six focused negative/positive tests, real source-run metadata preflight, actual OTA/source validation and independent code review passed. Local transport archive files are excluded from the staged artifact fixture; uncompiled source documentation is not mistaken for compiler input.
+- Publication result will be recorded after the GitHub runner completes; source build remains `8f01d783f6560d55dce96ba20ff652ba092f08f4` / run46564329961.
