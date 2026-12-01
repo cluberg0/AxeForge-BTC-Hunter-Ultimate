@@ -100,3 +100,11 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Publisher checks the exact successful source run, repository, branch, workflow and all production gates, rejects expired/duplicate artifacts, verifies current firmware input hashes, OTA image/SHA/manifest and every bundled compiler input. Existing tags and remote asset digests must match before the draft becomes a prerelease; latest stable is preserved.
 - Six focused negative/positive tests, real source-run metadata preflight, actual OTA/source validation and independent code review passed. Local transport archive files are excluded from the staged artifact fixture; uncompiled source documentation is not mistaken for compiler input.
 - Publication result will be recorded after the GitHub runner completes; source build remains `8f01d783f6560d55dce96ba20ff652ba092f08f4` / run46564329961.
+
+## Public delivery complete
+
+- Publisher run https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46602891521 SUCCESS; compile job correctly skipped. Existing draft became public prerelease; latest stable was preserved.
+- Release: https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-8f01d78 . All10 asset names, sizes and GitHub SHA256 digests matched before draft=false.
+- Direct public BIN download independently returned2020336bytes and SHA256 `24ac4ebc500426436f9665f931dd3b512b962c3f874af235dd8bc84d51e99ef7`.
+- Assets include OTA, SHA256SUMS, build manifest, exact prepared source ZIP, artifact-verification.json, CHANGELOG, TEST_REPORT, PROGRESS, OTA instructions and24–72h hardware plan. Markdown assets preserve the pre-publication history snapshot; current repository reports record delivery completion.
+- No physical device was flashed or tested; no hardware stability claim was added. Firmware source remains the validated8f01d78 version.
