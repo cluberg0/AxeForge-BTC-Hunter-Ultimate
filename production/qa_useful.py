@@ -39,7 +39,17 @@ int main(){
  clear();sample(1600,1000);assert(window_end(1600));g_state.pin=23.4;sample(800,1000);assert(window_end(1700)); // sub-margin sensor variation
  clear();sample(1600,1000);assert(window_end(1600));g_state.pin=25;sample(1000,1000);assert(!window_end(1700)); // higher physical rate cannot conceal useful-work loss
  clear();sample(1600,1000);current.work=NAN;assert(!window_end(1600)&&reason==Reason::Telemetry);
- clear();sample(1600,1000);current.rejected=20;assert(!window_end(1600)&&reason==Reason::Network);
+ // The old two-reject/1% rule incorrectly classified these healthy
+ // connected windows as Network and downclocked HOLD every ten-minute check.
+ for(unsigned accepted:{0u,2u,30u,150u,1000u}){
+  clear();if(accepted)sample(1600,accepted);current.rejected=2;
+  assert(window_end(1600)&&reason==Reason::None);
+ }
+ clear();sample(1600,1000);current.rejected=20;assert(!window_end(1600)&&reason==Reason::Useful);
+ clear();sample(1600,990);current.rejected=10;assert(window_end(1600)&&reason==Reason::None); // observed 1%, lower confidence bound below 1%
+ clear();sample(1600,10000);current.rejected=5;assert(window_end(1600)&&reason==Reason::None); // enough rejects alone do not prove an elevated rate
+ clear();current.rejected=5;assert(!window_end(1600)&&reason==Reason::Useful); // all five replies reject; no useful work
+ clear();assert(window_end(1600)&&reason==Reason::None); // zero replies is sparse solo evidence, not Network
  clear();sample(1600,1000);assert(!window_end(1000)&&reason==Reason::Errors);
  std::puts("PASS production useful work: significant degradation blocks extra power; physical-rate bait, sparse/weighted noise, uncertainty, low-power exceptions and invalid samples");
 }

@@ -13,6 +13,19 @@ def once(old, new):
 once('float baseline_useful=0,', 'double baseline_effective=0;float baseline_watts=0;float baseline_useful=0,')
 once('baseline_useful=0;clock_change_ms=0;', 'baseline_useful=0;baseline_effective=0;baseline_watts=0;clock_change_ms=0;')
 once('case Reason::Power:return "power";', 'case Reason::Power:return "power";case Reason::Useful:return "useful_work_regression";')
+once('if(rejected>1&&double(rejected)/(accepted+rejected)>.01){stop(Reason::Network);return false;}', """// Share rejection is useful-work evidence, not proof of a disconnected
+ // transport. Two ordinary stale/rejected shares must not reset healthy HOLD.
+ // Require at least five rejects and a conservative Wilson 95% lower bound
+ // above 1%; the existing session/job/reply/ASIC guards remain independent.
+ const double reply_count=double(uint64_t(accepted)+uint64_t(rejected));
+ if(rejected>=5&&reply_count>0){
+   constexpr double z=1.96,z2=z*z;
+   const double fraction=double(rejected)/reply_count;
+   const double lower=(fraction+z2/(2*reply_count)-
+       z*std::sqrt(fraction*(1-fraction)/reply_count+z2/(4*reply_count*reply_count)))/
+       (1+z2/reply_count);
+   if(lower>.01){stop(Reason::Useful);return false;}
+ }""")
 once('if(accepted>=30&&effective>=30&&baseline_useful==0)baseline_useful=last_useful;', '''// Weighted share sums provide an effective Poisson count. Sparse solo
  // shares and variable-difficulty windows must never drive clock changes.
  if(accepted>=30&&effective>=30&&last_useful>0){
@@ -56,7 +69,49 @@ p = root/'tests/turbo.cpp'
 s = p.read_text()
 marker=' if(getenv("AXEFORGE_API_JSON"))'
 assert s.count(marker)==1
-case=r''' // Useful-work regression is a SOFT wall, not an ASIC fault or permission
+case=r''' // Reproduce two complete 600-second HOLD windows. A pair of
+ // pool rejections in the second window is neither transport loss nor enough
+ // evidence to abandon a verified hardware point.
+ reset();begin();g_state.freq_mhz=825;g_state.core_mv=1210;g_state.pin=24;
+ turbo::verified(825,1210,1650,24);turbo::holding(turbo::Reason::None);
+ for(unsigned window=0;window<2;++window){
+   turbo::window_begin();now_us+=600000000;fresh();
+   const double useful_work=1650.*600.*1e9/4294967296.;
+   work.accepted+=150;work.rejected+=window?2:0;
+   work.work+=useful_work;work.squared+=useful_work*useful_work/150.;
+   assert(turbo::window_end(1650)&&turbo::check());
+   assert(!turbo::cancelled()&&turbo::reason()==turbo::Reason::None);
+   assert(turbo::recovery_snapshot().state==turbo::RecoveryState::Hold);
+ }
+ turbo::finish();
+ // A statistically supported rejection problem takes the bounded soft wall
+ // path through a lower candidate and re-verification, never a Network latch.
+ reset();begin();turbo::archive=turbo::Archive{};
+ turbo::probe(800,1170,1600,23,55,60);
+ g_state.freq_mhz=850;g_state.core_mv=1220;g_state.pin=24;
+ turbo::window_begin();now_us+=600000000;fresh();
+ const double rejected_window_work=1700.*600.*1e9/4294967296.;
+ work.accepted+=1000;work.rejected+=20;
+ work.work+=rejected_window_work;work.squared+=rejected_window_work*rejected_window_work/1000.;
+ assert(!turbo::window_end(1700)&&turbo::reason()==turbo::Reason::Useful);
+ assert(turbo::fatal_reason.load()==turbo::Reason::None&&turbo::recovery_ready());
+ assert(turbo::next_candidate(candidate,850)&&candidate.mhz==800);
+ g_state.freq_mhz=candidate.mhz;g_state.core_mv=candidate.mv;g_state.pin=23;
+ turbo::resume();assert(!turbo::cancelled()&&turbo::check());
+ turbo::window_begin();now_us+=300000000;fresh();
+ const double recovered_work=1600.*300.*1e9/4294967296.;
+ work.accepted+=150;work.work+=recovered_work;work.squared+=recovered_work*recovered_work/150.;
+ assert(turbo::window_end(1600)&&turbo::remember(800,1170,1600,23,55,60));
+ turbo::verified(800,1170,1600,23);turbo::holding(turbo::Reason::Useful);
+ assert(!turbo::cancelled()&&turbo::recovery_snapshot().state==turbo::RecoveryState::Hold);
+ turbo::finish();
+ // Real network/session/reply failures still latch Network immediately.
+ reset();begin();session_id++;assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
+ reset();begin();work.missing++;assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
+ reset();begin();work.failed++;assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
+ reset();begin();g_state.pool_connected=false;assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
+ turbo::finish();
+ // Useful-work regression is a SOFT wall, not an ASIC fault or permission
  // to bypass critical hardware protection. This compiles the actual turbo.cpp.
  reset();begin();turbo::archive=turbo::Archive{};
  turbo::probe(800,1170,1600,23,55,60);

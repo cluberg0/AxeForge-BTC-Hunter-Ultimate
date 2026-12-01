@@ -10,7 +10,7 @@ struct StoredArchive {
  uint32_t magic; uint16_t version,bytes; uint32_t sequence,hardware;
  float watts,amps; uint16_t maximum,cap; DiskPoint points[4]; uint32_t crc;
 };
-enum class StorageStage:unsigned { None,Open,Read,Integrity,Write,Commit,Readback,Deferred,Legacy };
+enum class StorageStage:unsigned { None,Open,Read,Integrity,Write,Commit,Readback,Deferred,Legacy,Cleanup };
 std::atomic<int> storage_error{0};
 std::atomic<StorageStage> storage_stage{StorageStage::None};
 std::atomic<uint32_t> storage_sequence{0},storage_free_entries{0},storage_revision{0};
@@ -21,6 +21,7 @@ const char *storage_stage_name(){switch(storage_stage.load()){
  case StorageStage::Integrity:return "integrity";case StorageStage::Write:return "write";
  case StorageStage::Commit:return "commit";case StorageStage::Readback:return "readback";
  case StorageStage::Deferred:return "deferred";case StorageStage::Legacy:return "legacy_migration";
+ case StorageStage::Cleanup:return "legacy_cleanup";
  default:return "ok";
 }}
 uint32_t archive_crc(const void *data,size_t size){
@@ -40,6 +41,28 @@ bool stored_valid(const StoredArchive &s){
 void storage_failure(StorageStage stage,esp_err_t e){
  storage_stage=stage;storage_error=int(e);storage_capacity=(e==0x1105||e==0x110d);persisted=false;
  ESP_LOGW("turbo","NVS %s failed: %s",storage_stage_name(),esp_err_to_name(e));
+}
+esp_err_t reclaim_legacy(nvs_handle_t h){
+ // Never reclaim the migration source until a committed V5 copy has been
+ // read back with the current hardware/configuration identity and sequence.
+ if(storage_slot<0)return ESP_OK;
+ StoredArchive keeper{};size_t n=sizeof(keeper);
+ const auto read=nvs_get_blob(h,storage_slot?"map_v5b":"map_v5a",&keeper,&n);
+ if(read!=ESP_OK||n!=sizeof(keeper)||!stored_valid(keeper)||keeper.sequence!=storage_sequence.load())return ESP_OK;
+ bool nonempty=false;for(const auto &p:keeper.points)nonempty=nonempty||p.mhz;
+ if(!nonempty)return ESP_OK;
+ bool changed=false;
+ Archive legacy{};n=sizeof(legacy);
+ if(nvs_get_blob(h,"map",&legacy,&n)==ESP_OK&&n==sizeof(legacy)&&legacy.magic==Archive{}.magic){
+  bool known=true;for(const auto &p:legacy.points)if(p.mhz&&!turbo_math::valid(p))known=false;
+  if(known){const auto e=nvs_erase_key(h,"map");if(e!=ESP_OK)return e;changed=true;}
+ }
+ CompactArchive compact{};n=sizeof(compact);
+ if(nvs_get_blob(h,"map_v4",&compact,&n)==ESP_OK&&n==sizeof(compact)&&compact.magic==0x43545034){
+  bool known=true;for(const auto &p:compact.points)if(p.mhz&&!turbo_math::valid(p))known=false;
+  if(known){const auto e=nvs_erase_key(h,"map_v4");if(e!=ESP_OK)return e;changed=true;}
+ }
+ return changed?nvs_commit(h):ESP_OK;
 }
 bool save(){
  storage_dirty=true;persisted=false;
@@ -69,6 +92,8 @@ bool save(){
  nvs_stats_t stats{};if(nvs_get_stats(nullptr,&stats)==ESP_OK)storage_free_entries=uint32_t(stats.free_entries);
  nvs_handle_t h;esp_err_t e=nvs_open("af_turbo",NVS_READWRITE,&h);
  if(e!=ESP_OK){storage_failure(StorageStage::Open,e);return false;}
+ e=reclaim_legacy(h);
+ if(e!=ESP_OK){nvs_close(h);storage_failure(StorageStage::Cleanup,e);return false;}
  const int slot=storage_slot==0?1:0;const char *key=slot?"map_v5b":"map_v5a";
  e=nvs_set_blob(h,key,&next,sizeof(next));StorageStage failed=StorageStage::Write;
  if(e==ESP_OK){failed=StorageStage::Commit;e=nvs_commit(h);}

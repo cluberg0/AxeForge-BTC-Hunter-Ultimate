@@ -35,9 +35,11 @@ portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<unsigned> allocation_failures{0};
 std::atomic<int> storage_error{0}, storage_stage{0};
 std::atomic<bool> ready{false};
-uint32_t boot_id = 0, event_sequence = 0, saved_generation = 0, last_flash_ms = 0, last_saved_utc = 0;
+uint32_t boot_id = 0, event_sequence = 0, last_flash_ms = 0, last_saved_utc = 0;
+std::atomic<uint32_t> saved_generation{0};
+std::atomic<unsigned> flash_format{0}; // 0 absent, 1 legacy full checkpoint, 2 compact critical
 int active_slot = -1;
-bool have_flash = false;
+std::atomic<bool> have_flash{false};
 
 uint32_t now_ms() { return uint32_t(esp_timer_get_time() / 1000); }
 uint32_t utc_now() {
@@ -81,7 +83,7 @@ const char *code_text(unsigned v) {
     static const char *const a[] = {"boot", "transition", "pll", "network", "sensors", "emergency", "ota", "heap", "nvs"};
     return v < 9 ? a[v] : "unknown";
 }
-const char *stage_text(int v) { static const char *const a[] = {"ok", "open", "read", "integrity", "write", "commit", "task"}; return v >= 0 && v < 7 ? a[v] : "unknown"; }
+const char *stage_text(int v) { static const char *const a[] = {"ok", "open", "read", "integrity", "write", "commit", "task", "readback"}; return v >= 0 && v < 8 ? a[v] : "unknown"; }
 
 // One bounded buffer, independent of total diagnostic size. No cJSON tree or
 // concatenated log allocation. A disconnected client stops the export promptly.
@@ -100,44 +102,96 @@ public:
         if (n < 0 || size_t(n) >= sizeof(part)) { status = ESP_FAIL; return; }
         text(part);
     }
-    void number(const char *key, float value) {
-        if (finite(value)) format(",\"%s\":%.4f", key, double(value)); else format(",\"%s\":null", key);
+    void number(const char *key, float value, int precision = 4) {
+        if (finite(value)) format(",\"%s\":%.*f", key, precision, double(value)); else format(",\"%s\":null", key);
     }
     esp_err_t finish() { flush(); return ok() ? httpd_resp_send_chunk(req, nullptr, 0) : status; }
 };
 void write_sample(Stream &o, const Sample &s) {
+    const bool reduced = (s.flags & 128) != 0;
     o.format("{\"uptimeMs\":%lu,\"utc\":", (unsigned long)s.uptime_ms);
     if (s.utc) o.format("%lu", (unsigned long)s.utc); else o.text("null");
     o.format(",\"telemetryAgeMs\":%lu,\"hashCounterAgeMs\":%lu,\"powerAgeMs\":%lu", (unsigned long)s.telemetry_age, (unsigned long)s.hash_age, (unsigned long)s.power_age);
-    o.format(",\"heap\":%lu,\"minimumHeap\":%lu,\"allocationFailures\":%lu", (unsigned long)s.heap, (unsigned long)s.min_heap, (unsigned long)s.alloc_failures);
-    o.format(",\"taskCount\":%u,\"journalStackMinimum\":%u,\"fanRpm\":%u,\"flags\":%u,\"phase\":%u", s.task_count, s.journal_stack_min, s.fan_rpm, s.flags, s.phase);
-    o.format(",\"recoveryState\":%u,\"recoveryAttempt\":%lu,\"retryMs\":%lu,\"archivePersisted\":%s,\"archiveError\":%ld", s.recovery_state, (unsigned long)s.recovery_attempt, (unsigned long)s.retry_ms, s.archive_persisted ? "true" : "false", (long)s.archive_error);
-    o.format(",\"telemetryFault\":\"%s\",\"lastFault\":\"%s\",\"archiveStage\":\"%s\"", s.telemetry_fault, s.last_fault, s.archive_stage);
-    o.number("requestedMHz", s.requested_mhz); o.number("actualMHz", s.actual_mhz); o.number("coreMv", s.core_mv);
-    o.number("hashrateGHs", s.ghs); o.number("hardwareErrorPct", s.errors); o.number("asicC", s.asic_c); o.number("vrmC", s.vrm_c);
-    o.number("watts", s.watts); o.number("vin", s.vin); o.number("vout", s.vout); o.number("iin", s.iin); o.number("iout", s.iout); o.text("}");
+    if (reduced) {
+        o.text(",\"sampleFormat\":\"flash-compact-v2\",\"heap\":null,\"minimumHeap\":null,\"allocationFailures\":null,\"taskCount\":null,\"journalStackMinimum\":null,\"fanRpm\":null,\"retryMs\":null,\"lastFault\":null,\"telemetryFault\":");
+        if (s.telemetry_fault[0]) o.format("\"%s\"", s.telemetry_fault); else o.text("null");
+        o.text(",\"archiveStage\":");
+        if (s.archive_stage[0]) o.format("\"%s\"", s.archive_stage); else o.text("null");
+    } else {
+        o.format(",\"sampleFormat\":\"full\",\"heap\":%lu,\"minimumHeap\":%lu,\"allocationFailures\":%lu", (unsigned long)s.heap, (unsigned long)s.min_heap, (unsigned long)s.alloc_failures);
+        o.format(",\"taskCount\":%u,\"journalStackMinimum\":%u,\"fanRpm\":%u,\"retryMs\":%lu", s.task_count, s.journal_stack_min, s.fan_rpm, (unsigned long)s.retry_ms);
+        o.format(",\"telemetryFault\":\"%s\",\"lastFault\":\"%s\",\"archiveStage\":\"%s\"", s.telemetry_fault, s.last_fault, s.archive_stage);
+    }
+    o.format(",\"flags\":%u,\"phase\":%u,\"recoveryState\":%u,\"recoveryAttempt\":%lu,\"archivePersisted\":%s,\"archiveError\":%ld", unsigned(s.flags & 15), s.phase, s.recovery_state, (unsigned long)s.recovery_attempt, s.archive_persisted ? "true" : "false", (long)s.archive_error);
+    o.number("requestedMHz", s.requested_mhz, reduced ? 3 : 4); o.number("actualMHz", s.actual_mhz, reduced ? 3 : 4); o.number("coreMv", s.core_mv, reduced ? 0 : 4);
+    o.number("hashrateGHs", s.ghs, reduced ? 1 : 4); o.number("hardwareErrorPct", s.errors, reduced ? 2 : 4); o.number("asicC", s.asic_c, reduced ? 2 : 4); o.number("vrmC", s.vrm_c, reduced ? 2 : 4);
+    o.number("watts", s.watts, reduced ? 2 : 4); o.number("vin", s.vin, reduced ? 3 : 4); o.number("vout", s.vout, reduced ? 3 : 4); o.number("iin", s.iin, reduced ? 3 : 4); o.number("iout", s.iout, reduced ? 3 : 4); o.text("}");
 }
 void write_event(Stream &o, const Event &e) {
     o.format("{\"id\":\"%08lx-%08lx\",\"bootId\":%lu,\"level\":\"%s\",\"module\":\"firmware\",\"code\":\"%s\"", (unsigned long)(e.id >> 32), (unsigned long)uint32_t(e.id), (unsigned long)e.boot_id, level_text(e.level), code_text(e.code));
     o.format(",\"previousState\":%u,\"newState\":%u,\"reason\":\"%s\",\"telemetry\":", e.before, e.after, e.reason);
     write_sample(o, e.sample); o.text("}");
 }
+void write_known_blob_sizes(Stream &o) {
+    // Explicit allowlist of our diagnostic/map blobs. Never enumerate general
+    // settings, read payloads, or export Wi-Fi/pool/wallet values or lengths.
+    static const char *const turbo_keys[] = {"config", "map", "map_v4", "map_v5a", "map_v5b"};
+    static const char *const journal_keys[] = {"critical_a", "critical_b", "critical2_a", "critical2_b"};
+    o.text(",\"knownBlobs\":[");
+    for (unsigned group = 0; group < 2; ++group) {
+        const char *ns = group ? "af_journal" : "af_turbo";
+        const char *const *keys = group ? journal_keys : turbo_keys;
+        const unsigned count = group ? 4 : 5;
+        nvs_handle_t h{}; const auto opened = nvs_open(ns, NVS_READONLY, &h);
+        o.format("%s{\"namespace\":\"%s\",\"openError\":%d,\"keys\":[", group ? "," : "", ns, opened);
+        for (unsigned i = 0; i < count; ++i) {
+            size_t bytes = 0; const auto err = opened == ESP_OK ? nvs_get_blob(h, keys[i], nullptr, &bytes) : opened;
+            o.format("%s{\"key\":\"%s\",\"error\":%d,\"present\":%s,\"bytes\":", i ? "," : "", keys[i], err, err == ESP_OK ? "true" : err == ESP_ERR_NVS_NOT_FOUND ? "false" : "null");
+            if (err == ESP_OK) o.format("%lu", (unsigned long)bytes); else o.text("null");
+            o.text("}");
+        }
+        if (opened == ESP_OK) nvs_close(h);
+        o.text("]}");
+    }
+    o.text("]");
+}
 void load() {
-    Checkpoint best{}; bool found = false;
+    Checkpoint best{}; bool found = false; bool compact_found = false;
+    active_slot = -1; flash_format = 0; saved_generation = 0;
     nvs_handle_t h; esp_err_t err = nvs_open("af_journal", NVS_READONLY, &h);
     if (err == ESP_OK) {
+        CompactCritical selected{};
         for (int slot = 0; slot < 2; ++slot) {
-            Checkpoint c{}; size_t n = sizeof(c); err = nvs_get_blob(h, slot ? "critical_b" : "critical_a", &c, &n);
+            CompactCritical c{}; size_t n = sizeof(c);
+            err = nvs_get_blob(h, slot ? "critical2_b" : "critical2_a", &c, &n);
             if (err == ESP_OK && n == sizeof(c) && valid(c)) {
-                if (!found || newer(c.generation, best.generation)) { best = c; found = true; active_slot = slot; }
+                if (!compact_found || newer(c.generation, selected.generation)) { selected = c; compact_found = true; active_slot = slot; }
             } else if (err != ESP_ERR_NVS_NOT_FOUND) { storage_error = err == ESP_OK ? ESP_FAIL : err; storage_stage = err == ESP_OK ? 3 : 2; }
+        }
+        if (compact_found) {
+            best.generation = selected.generation; best.saved_utc = selected.saved_utc;
+            best.count = 1; best.events[0] = expand(selected); seal(best);
+            found = true; saved_generation = best.generation; flash_format = 2;
+        } else {
+            // Read-only migration. A previous 1120-byte blob remains untouched
+            // until and after the compact pair is verified successfully.
+            for (int slot = 0; slot < 2; ++slot) {
+                Checkpoint c{}; size_t n = sizeof(c);
+                err = nvs_get_blob(h, slot ? "critical_b" : "critical_a", &c, &n);
+                if (err == ESP_OK && n == sizeof(c) && valid(c)) {
+                    if (!found || newer(c.generation, best.generation)) { best = c; found = true; }
+                } else if (err != ESP_ERR_NVS_NOT_FOUND) { storage_error = err == ESP_OK ? ESP_FAIL : err; storage_stage = err == ESP_OK ? 3 : 2; }
+            }
+            if (found) flash_format = 1;
         }
         nvs_close(h);
     } else if (err != ESP_ERR_NVS_NOT_FOUND) { storage_error = err; storage_stage = 1; }
     have_flash = found;
-    if (found) { critical = best; saved_generation = best.generation; last_saved_utc = best.saved_utc; }
+    if (found) { critical = best; last_saved_utc = best.saved_utc; }
     Checkpoint rtc{}; memcpy(&rtc, rtc_checkpoint, sizeof(rtc));
-    if (valid(rtc) && (!found || newer(rtc.generation, critical.generation))) critical = rtc;
+    // At the same generation RTC still has all four full events; the flash
+    // format deliberately retains only the newest critical event.
+    if (valid(rtc) && (!found || newer(rtc.generation, critical.generation) || rtc.generation == critical.generation)) critical = rtc;
     for (unsigned i = 0; i < critical.count; ++i) events.push(critical.events[i]);
 }
 void persist_if_due() {
@@ -148,16 +202,24 @@ void persist_if_due() {
     if (!last_flash_ms && have_flash && ((utc && last_saved_utc && (utc < last_saved_utc || utc - last_saved_utc < 3600)) || ((!utc || !last_saved_utc) && now < FlashIntervalMs))) return;
     Checkpoint copy{};
     portENTER_CRITICAL(&mux); copy = critical; portEXIT_CRITICAL(&mux);
-    if (copy.generation == saved_generation) return;
-    last_flash_ms = now; copy.saved_utc = utc; seal(copy);
+    if (copy.generation == saved_generation.load() || !copy.count) return;
+    const auto compact_copy = compact(copy.events[copy.count - 1], copy.generation, utc);
+    last_flash_ms = now;
     nvs_handle_t h; esp_err_t err = nvs_open("af_journal", NVS_READWRITE, &h); int stage = 1;
+    const int next_slot = active_slot == 0 ? 1 : 0;
+    const char *key = next_slot ? "critical2_b" : "critical2_a";
     if (err == ESP_OK) {
-        stage = 4; err = nvs_set_blob(h, active_slot == 0 ? "critical_b" : "critical_a", &copy, sizeof(copy));
+        stage = 4; err = nvs_set_blob(h, key, &compact_copy, sizeof(compact_copy));
         if (err == ESP_OK) { stage = 5; err = nvs_commit(h); }
+        if (err == ESP_OK) {
+            CompactCritical check{}; size_t n = sizeof(check); stage = 7;
+            err = nvs_get_blob(h, key, &check, &n);
+            if (err == ESP_OK && (n != sizeof(check) || !valid(check) || check.crc != compact_copy.crc || check.generation != compact_copy.generation)) err = ESP_FAIL;
+        }
         nvs_close(h);
     }
     storage_error = err; storage_stage = err == ESP_OK ? 0 : stage;
-    if (err == ESP_OK) { active_slot = active_slot == 0 ? 1 : 0; saved_generation = copy.generation; last_saved_utc = utc; have_flash = true; }
+    if (err == ESP_OK) { active_slot = next_slot; saved_generation = copy.generation; last_saved_utc = utc; have_flash = true; flash_format = 2; }
 }
 void observe_storage() {
     static int archive_previous = 0, journal_previous = 0;
@@ -218,7 +280,7 @@ void record(Code code, Level level, unsigned before, unsigned after, const char 
     e.id = (uint64_t(boot_id) << 32) | ++event_sequence; events.push(e);
     if (level >= Level::Error || (code == Code::Ota && after == 2)) {
         if (critical.count == 4) { for (unsigned i = 1; i < 4; ++i) critical.events[i - 1] = critical.events[i]; } else ++critical.count;
-        critical.events[critical.count - 1] = e; ++critical.generation; seal(critical);
+        critical.events[critical.count - 1] = e; if (!++critical.generation) ++critical.generation; seal(critical);
         memcpy(rtc_checkpoint, &critical, sizeof(critical));
     }
     portEXIT_CRITICAL(&mux);
@@ -242,7 +304,10 @@ esp_err_t download(httpd_req_t *req) {
     end_event = events.next; first_event = end_event - uint32_t(events.count);
     end_sample = telemetry.next; first_sample = end_sample - uint32_t(telemetry.count);
     portEXIT_CRITICAL(&mux);
-    o.text("{\"manifest\":{\"schema\":1,\"format\":\"bounded-json\",\"redacted\":true,\"eventCapacity\":64,\"telemetryCapacity\":128,\"criticalCapacity\":4,\"flashIntervalSeconds\":3600,\"samplingSeconds\":30,\"concurrentOverwritePossible\":true},\"events\":[");
+    o.text("{\"manifest\":{\"schema\":1,\"format\":\"bounded-json\",\"redacted\":true,\"eventCapacity\":64,\"telemetryCapacity\":128,\"criticalCapacity\":4,\"flashIntervalSeconds\":3600,\"samplingSeconds\":30,\"concurrentOverwritePossible\":true,");
+    o.text("\"flashJournal\":{\"format\":\"compact-v2\",\"recordBytes\":128,\"criticalCapacity\":1,\"slots\":2,\"rtcFullCriticalCapacity\":4,");
+    o.text("\"limitation\":\"Flash retains the last checkpointed critical event; events since the hourly checkpoint can be lost on total power loss. RTC retains four full critical events across supported resets. Compact events omit heap/task/fan/retry/lastFault fields (null); unknown detail codes are null.\",");
+    o.text("\"quantization\":{\"frequencyMHz\":0.125,\"coreMv\":1,\"hashrateGHs\":0.1,\"hardwareErrorPct\":0.01,\"temperatureC\":0.01,\"watts\":0.01,\"volts\":0.001,\"amps\":0.001,\"ageMs\":1,\"ageSaturationMs\":65534,\"missingOrOutOfRange\":null}}},\"events\":[");
     bool comma = false;
     for (uint32_t i = first_event; i != end_event && o.ok(); ++i) {
         Event e{}; portENTER_CRITICAL(&mux); bool found = events.at(i, e); portEXIT_CRITICAL(&mux);
@@ -271,8 +336,15 @@ esp_err_t download(httpd_req_t *req) {
     o.text("},\"nvs\":{");
     nvs_stats_t stats{}; const auto capacity_err = nvs_get_stats(nullptr, &stats);
     o.format("\"journalError\":%d,\"journalStage\":\"%s\",\"capacityError\":%d", storage_error.load(), stage_text(storage_stage.load()), capacity_err);
+    uint32_t current_generation;
+    portENTER_CRITICAL(&mux); current_generation = critical.generation; portEXIT_CRITICAL(&mux);
+    const unsigned stored_format = flash_format.load(); const uint32_t stored_generation = saved_generation.load();
+    o.format(",\"journalFlashFormat\":\"%s\",\"journalFlashRecordBytes\":%u,\"journalFlashCapacity\":1", stored_format == 2 ? "compact-v2" : stored_format == 1 ? "legacy-full-v1" : "none", unsigned(sizeof(CompactCritical)));
+    o.format(",\"journalHasValidCopy\":%s,\"journalPersisted\":%s,\"journalCapacityLimited\":%s", have_flash.load() ? "true" : "false", have_flash.load() && stored_format == 2 && current_generation == stored_generation && storage_error.load() == ESP_OK ? "true" : "false", storage_error.load() == 0x1105 || storage_error.load() == 0x110d ? "true" : "false");
+    o.format(",\"journalSavedGeneration\":%lu,\"journalRamGeneration\":%lu", (unsigned long)stored_generation, (unsigned long)current_generation);
     o.format(",\"archivePersisted\":%s,\"archiveError\":%d,\"archiveStage\":\"%s\"", turbo::archive_persisted() ? "true" : "false", turbo::archive_storage_error(), turbo::archive_storage_stage());
     if (capacity_err == ESP_OK) o.format(",\"usedEntries\":%lu,\"freeEntries\":%lu", (unsigned long)stats.used_entries, (unsigned long)stats.free_entries);
+    write_known_blob_sizes(o);
     o.text("},\"network\":{\"pools\":[");
     for (unsigned i = 0; i < AF_POOLS; ++i) {
         const auto &p = g_state.pools[i];

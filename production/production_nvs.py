@@ -77,7 +77,7 @@ for path in [root / "overlay/docs/native-api.json", root / "upstream/docs/native
                 props.update({
                     "totalSteps": {"type": "integer", "minimum": 0, "description": "Total completed or aborted measurement attempts in this search; trials retains the last 16."},
                     "storageError": {"type": "integer", "description": "Last NVS read/write/commit error; zero means success."},
-                    "storageStage": {"type": "string", "enum": ["ok", "open", "read", "integrity", "write", "commit", "readback", "deferred", "legacy_migration"]},
+                    "storageStage": {"type": "string", "enum": ["ok", "open", "read", "integrity", "write", "commit", "readback", "deferred", "legacy_migration", "legacy_cleanup"]},
                     "storageGeneration": {"type": "integer", "minimum": 0},
                     "storageFreeEntries": {"type": "integer", "minimum": 0},
                     "storageCapacityError": {"type": "boolean"},
@@ -93,4 +93,4 @@ for path in [root / "overlay/docs/native-api.json", root / "upstream/docs/native
                 visit(child)
     visit(document)
     path.write_text(json.dumps(document, indent=2) + "\n")
-print("Production NVS V5: alternating CRC/config-bound slots, read-back, bounded retry; legacy read-only")
+print("Production NVS V5: alternating CRC/config-bound slots, read-back, bounded retry; reclaim recognized legacy only after verified V5")

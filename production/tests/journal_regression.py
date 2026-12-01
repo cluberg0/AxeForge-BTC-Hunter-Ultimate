@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="axeforge-journal-") as tmp:
     harness = root / "journal.cpp"
     harness.write_text(r'''
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -59,22 +60,29 @@ namespace wifi{bool connected(){return true;}}
 namespace hunter{WorkSnapshot work_snapshot(int i){return {unsigned(i+3),unsigned(i+7)};}}
 namespace turbo {
 bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
-RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"stale_power","telemetry"};}
+RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"power_sample_stale","telemetry"};}
 int archive_error=0x1105;bool archive_persisted(){return false;}int archive_storage_error(){return archive_error;}const char*archive_storage_stage(){return "write";}
 unsigned archive_snapshot(Point *p,unsigned count){if(!count)return 0;*p=Point{800,1210,24,1634,1600,1700000000,30,200,55,60,5};return 1;}
 }
 static std::map<std::string,std::vector<unsigned char>> saved,pending;
 static bool fail_open=false,fail_write=false,fail_commit=false,fail_send=false;
+static size_t write_limit=128;
 static unsigned writes=0,commits=0,chunks=0,max_chunk=0;static std::string output;
-int nvs_open(const char*ns,int,nvs_handle_t*h){assert(!strcmp(ns,"af_journal"));if(fail_open)return ESP_FAIL;*h=1;return ESP_OK;}
-int nvs_get_blob(nvs_handle_t,const char*k,void*p,size_t*n){auto it=saved.find(k);if(it==saved.end())return ESP_ERR_NVS_NOT_FOUND;if(*n<it->second.size())return ESP_FAIL;*n=it->second.size();memcpy(p,it->second.data(),*n);return ESP_OK;}
-int nvs_set_blob(nvs_handle_t,const char*k,const void*p,size_t n){++writes;if(fail_write)return ESP_FAIL;auto*b=static_cast<const unsigned char*>(p);pending[k]={b,b+n};return ESP_OK;}
+int nvs_open(const char*ns,int,nvs_handle_t*h){assert(!strcmp(ns,"af_journal")||!strcmp(ns,"af_turbo"));if(fail_open)return ESP_FAIL;*h=!strcmp(ns,"af_journal")?1:2;return ESP_OK;}
+int nvs_get_blob(nvs_handle_t h,const char*k,void*p,size_t*n){if(h==2)return ESP_ERR_NVS_NOT_FOUND;auto it=saved.find(k);if(it==saved.end())return ESP_ERR_NVS_NOT_FOUND;if(p&&*n<it->second.size())return ESP_FAIL;*n=it->second.size();if(p)memcpy(p,it->second.data(),*n);return ESP_OK;}
+int nvs_set_blob(nvs_handle_t,const char*k,const void*p,size_t n){++writes;if(n>write_limit)return 0x1105;if(fail_write)return ESP_FAIL;auto*b=static_cast<const unsigned char*>(p);pending[k]={b,b+n};return ESP_OK;}
 int nvs_commit(nvs_handle_t){++commits;if(fail_commit)return ESP_FAIL;for(auto&p:pending)saved[p.first]=p.second;return ESP_OK;}
 void nvs_close(nvs_handle_t){pending.clear();}
 int nvs_get_stats(const char*,nvs_stats_t*s){s->used_entries=40;s->free_entries=100;s->total_entries=140;return ESP_OK;}
 int httpd_resp_send_chunk(httpd_req_t*,const char*b,int n){++chunks;if(fail_send)return ESP_FAIL;assert(n>=0&&n<=1024);if(unsigned(n)>max_chunk)max_chunk=unsigned(n);if(b)output.append(b,size_t(n));return ESP_OK;}
 int httpd_resp_set_type(httpd_req_t*,const char*){return ESP_OK;}
 int httpd_resp_set_hdr(httpd_req_t*,const char*,const char*){return ESP_OK;}
+static void reload(bool keep_rtc){
+ journal::critical={};journal::events={};journal::last_flash_ms=0;journal::last_saved_utc=0;
+ journal::storage_error=0;journal::storage_stage=0;
+ if(!keep_rtc)memset(journal::rtc_checkpoint,0,sizeof(journal::rtc_checkpoint));
+ journal::load();
+}
 int main(){
  using namespace journal_data;
  Ring<int,8> ring;int value=0;
@@ -85,9 +93,15 @@ int main(){
  Checkpoint valid_checkpoint;seal(valid_checkpoint);assert(valid(valid_checkpoint));
  auto *raw=reinterpret_cast<unsigned char*>(&valid_checkpoint);
  for(size_t i=0;i<sizeof(valid_checkpoint);++i){raw[i]^=1;assert(!valid(valid_checkpoint));raw[i]^=1;}
+ assert(sizeof(Checkpoint)==1120&&sizeof(CompactCritical)==128);
+ // The real NVS surface rejects the old physical footprint while accepting
+ // the new record; no capacity predicate or successful dummy write bypasses it.
+ assert(nvs_set_blob(1,"critical_a",&valid_checkpoint,sizeof(valid_checkpoint))==0x1105);
+ assert(saved.empty()&&pending.empty());writes=0;
  g_state.status=SysStatus::Mining;g_state.time_synced=true;g_state.tuner.phase=TunerPhase::Measuring;g_state.tuner.trial_freq=838;
  g_state.freq_mhz=838;g_state.core_mv=1230;g_state.pin=25.3f;g_state.vin=5.1f;g_state.vout=1.23f;
  g_state.iin=4.96f;g_state.iout=19;g_state.chip_temp_max=56;g_state.vr_temp=63;
+ g_state.hashrate_ghs=1675.123f;g_state.error_pct=.12345f;
  g_state.telemetry_ms=30000;g_state.hash_counter_ms=29000;g_state.power_sample_ms=28000;
  journal::start();
  const auto storage_edge=journal::events.next;
@@ -100,6 +114,19 @@ int main(){
  const auto &fault=journal::critical.events[journal::critical.count-1];
  assert(fault.sample.actual_mhz==838&&fault.sample.requested_mhz==838&&fault.sample.watts==25.3f);
  assert(fault.sample.recovery_attempt==3&&fault.sample.archive_error==0x1105);
+ const Event original_fault=fault;
+ auto compact_fault=compact(fault,7,1700000000);assert(valid(compact_fault));
+ auto *compact_bytes=reinterpret_cast<unsigned char*>(&compact_fault);
+ for(size_t i=0;i<sizeof(compact_fault);++i){compact_bytes[i]^=1;assert(!valid(compact_fault));compact_bytes[i]^=1;}
+ auto expanded=expand(compact_fault);
+ assert(expanded.id==fault.id&&!strcmp(expanded.reason,"telemetry")&&expanded.sample.flags&128);
+ assert(!strcmp(expanded.sample.telemetry_fault,"power_sample_stale")&&!strcmp(expanded.sample.archive_stage,"write"));
+ assert(std::fabs(expanded.sample.ghs-fault.sample.ghs)<=.051f&&std::fabs(expanded.sample.errors-fault.sample.errors)<=.0051f);
+ assert(std::fabs(expanded.sample.vin-fault.sample.vin)<=.00051f&&expanded.sample.hash_age==1000);
+ auto incomplete=fault;incomplete.sample.watts=std::numeric_limits<float>::quiet_NaN();
+ incomplete.sample.telemetry_age=UINT32_MAX;incomplete.sample.hash_age=70000;
+ auto incomplete_roundtrip=expand(compact(incomplete,9,0));
+ assert(!std::isfinite(incomplete_roundtrip.sample.watts)&&incomplete_roundtrip.sample.telemetry_age==UINT32_MAX&&incomplete_roundtrip.sample.hash_age==65534);
  g_state.freq_mhz=525;g_state.tuner.trial_freq=525;g_state.pin=14;
  journal::persist_if_due();assert(writes==1&&saved.size()==1&&journal::storage_error==0);
  journal::record(journal::Code::Sensors,journal::Level::Error,6,0,"sensor_loss");
@@ -109,9 +136,13 @@ int main(){
  fail_commit=false;journal::persist_if_due();assert(writes==2); // failure backoff
  clock_us+=3600000000LL;journal::persist_if_due();assert(writes==3&&saved.size()==2);
  // Physical power loss discards RTC and an interrupted/corrupt newest slot.
- saved["critical_b"][30]^=1;memset(journal::rtc_checkpoint,0,sizeof(journal::rtc_checkpoint));
- journal::critical={};journal::load();assert(journal::active_slot==0&&journal_data::valid(journal::critical));
+ assert(saved.at("critical2_a").size()==128&&saved.at("critical2_b").size()==128);
+ saved["critical2_b"][30]^=1;reload(false);
+ assert(journal::active_slot==0&&journal_data::valid(journal::critical)&&journal::flash_format==2);
  assert(journal::critical.events[journal::critical.count-1].sample.actual_mhz==838);
+ assert(journal::critical.events[journal::critical.count-1].sample.flags&128);
+ httpd_req_t compact_request{};assert(journal::download(&compact_request)==ESP_OK);
+ const std::string compact_export=output;output.clear();
  // A backwards UTC correction or unsynchronized early reboot must not turn
  // the flash budget into one write per reboot.
  const unsigned prior_writes=writes;const auto saved_clock=clock_us;
@@ -123,13 +154,35 @@ int main(){
  g_state.time_synced=true;clock_us=saved_clock;
  // RTC retains a pre-fault event across an immediate software/watchdog reset.
  journal::record(journal::Code::Emergency,journal::Level::Fatal,2,5,"vin_drop");
- auto rtc_generation=journal::critical.generation;journal::critical={};journal::load();assert(journal::critical.generation==rtc_generation);
+ auto rtc_generation=journal::critical.generation;auto rtc_count=journal::critical.count;
+ reload(true);assert(journal::critical.generation==rtc_generation&&journal::critical.count==rtc_count);
+ // A valid 1120-byte legacy blob is accepted read-only and migrated into a
+ // separate compact key. Neither user namespaces nor the old key is erased.
+ saved.clear();pending.clear();Checkpoint legacy{};legacy.generation=20;legacy.count=1;
+ legacy.events[0]=original_fault;legacy.saved_utc=0;seal(legacy);
+ const auto*legacy_bytes=reinterpret_cast<const unsigned char*>(&legacy);
+ saved["critical_a"]={legacy_bytes,legacy_bytes+sizeof(legacy)};
+ const auto legacy_backup=saved.at("critical_a");reload(false);
+ assert(journal::flash_format==1&&journal::have_flash&&journal::saved_generation==0);
+ assert(journal::critical.events[0].sample.actual_mhz==838&&!(journal::critical.events[0].sample.flags&128));
+ journal::persist_if_due();assert(journal::flash_format==2&&saved.at("critical2_a").size()==128&&saved.at("critical_a")==legacy_backup);
+ // A corrupt new format can fall back to the untouched legacy checkpoint.
+ saved["critical2_a"][20]^=1;reload(false);
+ assert(journal::flash_format==1&&journal::critical.generation==20);
+ // Restore a verified compact copy, keep a four-event full RTC checkpoint at
+ // the same generation, and verify reset prefers the complete RTC data.
+ journal::last_saved_utc=0;journal::last_flash_ms=0;
+ journal::persist_if_due();assert(journal::flash_format==2);
+ for(unsigned i=0;i<3;++i)journal::record(journal::Code::Emergency,journal::Level::Error,2,5,"sensor_loss");
+ journal::last_flash_ms=0;journal::last_saved_utc=0;journal::persist_if_due();
+ assert(journal::critical.count==4);rtc_generation=journal::critical.generation;
+ reload(true);assert(journal::critical.generation==rtc_generation&&journal::critical.count==4);
  // Full-capacity export, including NaN/Inf, has valid JSON and bounded chunks.
  for(unsigned i=0;i<4096;++i){g_state.pin=i%2?std::numeric_limits<float>::quiet_NaN():std::numeric_limits<float>::infinity();journal::record(journal::Code::Transition,journal::Level::Info,i,i+1,"search");}
  for(unsigned i=0;i<4096;++i)journal::telemetry.push(journal::sample());
  httpd_req_t request{};assert(journal::download(&request)==ESP_OK&&max_chunk==1024);
  assert(output.find("\"watts\":null")!=std::string::npos&&output.find("SSID")==std::string::npos);
- std::cout<<output;
+ std::cout<<"{\"compactExport\":"<<compact_export<<",\"fullExport\":"<<output<<"}";
  output.clear();chunks=0;fail_send=true;assert(journal::download(&request)==ESP_FAIL&&chunks==1);
  return 0;
 }
@@ -157,14 +210,33 @@ int main(){
     if result.returncode:
         sys.stderr.write(result.stderr)
         result.check_returncode()
-    document = json.loads(result.stdout)
+    exports = json.loads(result.stdout)
+    compact_document = exports["compactExport"]
+    compact_sample = compact_document["crash"]["criticalEvents"][-1]["telemetry"]
+    assert compact_sample["sampleFormat"] == "flash-compact-v2"
+    assert compact_sample["heap"] is None and compact_sample["fanRpm"] is None
+    assert compact_sample["telemetryFault"] == "power_sample_stale"
+    assert compact_sample["archiveStage"] == "write"
+    assert compact_sample["actualMHz"] == 838
+    assert abs(compact_sample["watts"] - 25.3) < 0.001
+    document = exports["fullExport"]
     assert len(document["events"]) == 64
     assert len(document["telemetry"]) == 128
     assert document["system"]["firmwareVersion"] == "candidate-test"
     assert document["fastsearch"]["confirmedPoints"][0]["frequency"] == 800
     assert document["nvs"]["archiveError"] == 0x1105
+    assert document["manifest"]["flashJournal"]["recordBytes"] == 128
+    assert document["manifest"]["flashJournal"]["criticalCapacity"] == 1
+    assert document["nvs"]["journalFlashFormat"] == "compact-v2"
+    assert document["nvs"]["journalHasValidCopy"] is True
+    blob_sizes = {group["namespace"]: {entry["key"]: entry for entry in group["keys"]}
+                  for group in document["nvs"]["knownBlobs"]}
+    assert set(blob_sizes) == {"af_turbo", "af_journal"}
+    assert blob_sizes["af_journal"]["critical_a"]["bytes"] == 1120
+    assert blob_sizes["af_journal"]["critical2_a"]["bytes"] == 128
+    assert blob_sizes["af_turbo"]["map_v5a"]["present"] is False
     assert document["network"]["pools"][0]["missingReplies"] == 3
     assert document["network"]["pools"][0]["failedSubmissions"] == 7
     assert any(e["telemetry"]["actualMHz"] == 838 for e in document["crash"]["criticalEvents"])
     assert all(e["telemetry"]["watts"] is None for e in document["events"])
-    print(f"Journal actual-production ASan/UBSan: ring rollover, 4096 events/samples, pre-fault telemetry, RTC reset, dual-slot corruption, commit failure/backoff, reboot/UTC flash budget, redaction, NaN/Inf JSON, streaming disconnect PASS ({len(result.stdout)} export bytes)")
+    print(f"Journal actual-production ASan/UBSan: 1120-byte legacy rejected/128-byte compact fits, quantization/missing/CRC, legacy migration without erase, dual-slot commit/power-loss/corruption fallback, four full RTC events, ring rollover, 4096 events/samples, reboot/UTC flash budget, valid NaN/Inf JSON, bounded streaming/disconnect PASS ({len(result.stdout)} export bytes)")

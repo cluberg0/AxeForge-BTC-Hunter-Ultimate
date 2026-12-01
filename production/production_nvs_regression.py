@@ -24,11 +24,20 @@ static void reset(){''')
 s = s.replace('"map_v4"', 'durable_key()')
 once('assert(!turbo::persisted&&turbo::storage_error!=ESP_OK);\n saved[durable_key()]=durable;',
      'assert(turbo::persisted&&turbo::storage_fallback); // damaged newest slot fell back to the valid copy\n saved[durable_key()]=durable;')
-once('static unsigned nvs_writes=0;', 'static unsigned nvs_writes=0;static int nvs_fault_error=ESP_FAIL;static bool torn_write=false;')
+once('static unsigned nvs_writes=0;', 'static unsigned nvs_writes=0;static unsigned nvs_erases=0,nvs_entry_limit=0;static bool erase_fail=false;static int nvs_fault_error=ESP_FAIL;static bool torn_write=false;')
 s = s.replace('if(write_fail)return ESP_FAIL;', 'if(write_fail)return nvs_fault_error;')
 s = s.replace('if(write_fail||commit_fail)return ESP_FAIL;', 'if(write_fail||commit_fail)return nvs_fault_error;')
+once('if(write_fail)return nvs_fault_error;', '''if(write_fail)return nvs_fault_error;
+ if(nvs_entry_limit){unsigned used=0;for(const auto &v:saved)used+=2+unsigned((v.second.size()+31)/32);
+  if(used+2+(n+31)/32>nvs_entry_limit)return 0x1105;}''')
+once('void nvs_close(nvs_handle_t){pending.clear();}', '''int nvs_erase_key(nvs_handle_t,const char*k){
+ if(erase_fail)return ESP_FAIL;
+ if(!saved.count(k))return ESP_ERR_NVS_NOT_FOUND;
+ assert(!strcmp(k,"map")||!strcmp(k,"map_v4"));++nvs_erases;saved.erase(k);return ESP_OK;
+}
+void nvs_close(nvs_handle_t){pending.clear();}''')
 once('pending[k]={a,a+n};return ESP_OK;', 'pending[k]={a,a+n};if(torn_write&&!pending[k].empty())pending[k].resize(pending[k].size()/2);return ESP_OK;')
-once('bench=write_fail=commit_fail=open_fail=read_fail=false;', 'bench=write_fail=commit_fail=open_fail=read_fail=torn_write=false;nvs_fault_error=ESP_FAIL;')
+once('bench=write_fail=commit_fail=open_fail=read_fail=false;', 'bench=write_fail=commit_fail=open_fail=read_fail=torn_write=erase_fail=false;nvs_entry_limit=0;nvs_fault_error=ESP_FAIL;')
 anchor = ' // The API reports the complete attempt count'
 assert s.count(anchor) == 1
 s = s.replace(anchor, '''
@@ -90,8 +99,50 @@ s = s.replace(anchor, '''
  assert(turbo::archive.points[0].mhz==800);reset();begin();
  assert(remember_verified(800,1170,1600,23.5f,55,60));
  assert(turbo::persisted&&saved.count("map_v4")&&saved.count(durable_key()));
+ // Capacity cannot justify deleting the only migration source. Once a V5
+ // copy is committed/read back, reclaim only recognized obsolete maps so the
+ // second slot can fit. Wallet/configuration sentinels must remain byte-exact.
+ turbo::Archive old_map{};old_map.points[0]=legacy.points[0];
+ const auto *old_bytes=reinterpret_cast<const unsigned char*>(&old_map);
+ saved["map"]={old_bytes,old_bytes+sizeof(old_map)};
+ const auto keeper_key=std::string(durable_key());const auto keeper=saved.at(keeper_key);
+ saved["wallet_fixture"]={1,2,3,4};const auto wallet=saved.at("wallet_fixture");
+ unsigned budget=0;for(const auto &v:saved)budget+=2+unsigned((v.second.size()+31)/32);
+ reset();begin();nvs_entry_limit=budget;const auto erased_before=nvs_erases;
+ assert(remember_verified(825,1210,1660,24.7f,51,59));
+ assert(turbo::persisted&&nvs_erases==erased_before+2);
+ assert(!saved.count("map")&&!saved.count("map_v4"));
+ assert(saved.at(keeper_key)==keeper&&saved.at("wallet_fixture")==wallet);
+ turbo::finish();turbo::start();assert(turbo::persisted&&turbo::archive.points[0].mhz==825);
+ // Failed erasure leaves both the recognized legacy and V5 keeper intact.
+ saved["map"]={old_bytes,old_bytes+sizeof(old_map)};
+ const auto erase_keeper_key=std::string(durable_key());const auto erase_keeper=saved.at(erase_keeper_key);
+ reset();begin();erase_fail=true;
+ assert(remember_verified(838,1230,1670,24.8f,51,59));
+ assert(!turbo::persisted&&turbo::storage_stage==turbo::StorageStage::Cleanup);
+ assert(saved.count("map")&&saved.at(erase_keeper_key)==erase_keeper);
+ erase_fail=false;turbo::finish();turbo::start();assert(turbo::persisted&&turbo::archive.points[0].mhz==825);
+ // Unknown/corrupt formats are never erased under a familiar key name.
+ saved["map_v4"]={1,2,3};reset();begin();
+ assert(remember_verified(838,1230,1670,24.8f,51,59));
+ assert(saved.at("map_v4")==std::vector<unsigned char>({1,2,3}));
+ // A failed cleanup commit cannot damage the verified V5 keeper.
+ saved["map"]={old_bytes,old_bytes+sizeof(old_map)};
+ const auto committed_key=std::string(durable_key());const auto committed=saved.at(committed_key);
+ reset();begin();commit_fail=true;
+ assert(remember_verified(850,1220,1680,24.9f,51,59));
+ assert(!turbo::persisted&&turbo::storage_stage==turbo::StorageStage::Cleanup);
+ assert(saved.at(committed_key)==committed&&saved.at("wallet_fixture")==wallet);
+ commit_fail=false;turbo::finish();turbo::start();assert(turbo::persisted);
+ // Without a V5 keeper, a full namespace retains its valid legacy source.
+ saved.clear();saved["map_v4"]={legacy_bytes,legacy_bytes+sizeof(legacy)};
+ turbo::finish();turbo::start();reset();begin();nvs_entry_limit=1;
+ assert(remember_verified(800,1170,1600,23.5f,55,60));
+ assert(!turbo::persisted&&saved.count("map_v4")&&!saved.count("map_v5a"));
  turbo::finish();
 
 ''' + anchor, 1)
 p.write_text(s)
-print("V5 production controller regressions: dual-slot CRC, torn write, capacity, retry, config identity and legacy migration")
+stub = root / "tests/stubs/nvs.h"
+stub.write_text(stub.read_text() + "\nint nvs_erase_key(nvs_handle_t,const char*);\n")
+print("V5 production controller regressions: dual-slot CRC, torn write, capacity, retry, config identity and guarded legacy reclamation")

@@ -103,6 +103,9 @@ Reason health(bool search=true){
  const uint32_t now=uint32_t(esp_timer_get_time()/1000),until=error_settle_until.load();
  const bool settling=active()&&until&&int32_t(until-now)>0;
  if(!settling&&g_state.error_pct>=(active()?4:1))return Reason::Errors;
+ // Current telemetry is healthy again; historical failures remain in last_fault
+ // and the pre-fault journal. Clearing this detail never clears a stop latch.
+ telemetry_fault="none";
  return Reason::None;
 }
 '''
@@ -332,6 +335,23 @@ p=root/'tests/turbo.cpp';s=p.read_text();s=once(s,'int main(){',"""int main(){
  reset();begin();turbo::stop(turbo::Reason::User);turbo::stop(turbo::Reason::Power);assert(turbo::reason()==turbo::Reason::User);turbo::finish();
  // A removed unlock is a consumed, latched failure, never a pending-loop spin.
  reset();assert(command(arm)==0);cfg.overclock=false;{turbo::Point a;assert(!turbo::begin(a));assert(!turbo::pending()&&turbo::reason()==turbo::Reason::Settings);}turbo::finish();
+ // Current sensor diagnostics clear only after a fully healthy preflight.
+ // The previous fault classification and its cancellation latch remain intact.
+ auto recovered_telemetry=[&](){
+   fresh();assert(turbo::preflight()==turbo::Reason::None);
+   assert(!strcmp(turbo::recovery_snapshot().telemetry_fault,"none"));
+   assert(!strcmp(turbo::recovery_snapshot().last_fault,"telemetry"));
+   assert(turbo::reason()==turbo::Reason::Telemetry&&turbo::cancelled());
+ };
+ reset();begin();psu::v.level=psu::Level::Unknown;telemetry_trip("psu_not_verified");
+ psu::v.level=psu::Level::Ok;recovered_telemetry();
+ reset();begin();now_us+=4000000;g_state.hash_counter_ms=uint32_t(now_us/1000);g_state.power_sample_ms=uint32_t(now_us/1000);telemetry_trip("telemetry_stale");
+ recovered_telemetry();
+ reset();begin();g_state.pin=NAN;telemetry_trip("power_nonfinite");
+ g_state.pin=23;g_state.pool_connected=false;
+ assert(turbo::preflight()==turbo::Reason::Network);
+ assert(!strcmp(turbo::recovery_snapshot().telemetry_fault,"power_nonfinite"));
+ g_state.pool_connected=true;recovered_telemetry();
  // Stop survives reboot of the controller and can explicitly be restarted.
  reset();assert(command(arm)==0);assert(command("{\\\"enabled\\\":false}")==0);assert(!cfg.autotune&&!turbo::pending()&&!turbo::engaged());turbo::start();assert(!cfg.autotune);assert(command(arm)==0&&cfg.autotune);turbo::finish();cfg.overclock=false;
 """);p.write_text(s)
