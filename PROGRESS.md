@@ -68,3 +68,10 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 - Final network audit found jobs-without-share-replies can keep a TCP session alive indefinitely. Added current-session missing/failed observer in the real V1 reader, per-pool deduplicated reconnect without tasknotify/config-epoch bypass, and pre-fallback `pool_reply_timeout` event. Diagnostic export includes missingReplies/failedSubmissions.
 - Fresh `/workspace/session-recovery-final`: full native/strictAPI/ASan/UBSan, reply observer+100000duplicates+session baseline+isolation, journal135499byte bounded export, Deslop and host static gates PASS. Existing Chromium/WebKit bytes unchanged from successful CI.
 - Target Cppcheck now analyzes the resolved compile database of Turbo, tuner, journal and Stratum pools inside the IDF container. Next CI must pass all gates before release.
+
+## CI iteration3 / final journal completion
+
+- Run46547167143 compiled and verified Gamma image2020096bytes, but targetCppcheck incorrectly selected MbedTLS's non-8-bit-char #error branch because compile_commands omits implicit compiler builtins.
+- Analyzer now records genuine Xtensa compiler predefines, verifies __CHAR_BIT__==8 and supplies that fact plus the32-bit target model. No warning suppression or disabled check.
+- Added explicit bounded NVSfailure/recovery journal edges, including startup read failure;1000 identical errors emit no duplicate event. RTC/flash validation accepts the appended storage event code. Full native/sanitizer/Deslop checks pass; stressJSON136289bytes.
+- Logs: /workspace/final-check-test.log, /workspace/final-check-deslop.log, /workspace/final-check-static.log. Final target rebuild required before release.

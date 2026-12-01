@@ -78,8 +78,8 @@ Sample sample() {
 void allocation_failed(size_t, uint32_t, const char *) { ++allocation_failures; }
 const char *level_text(unsigned v) { static const char *const a[] = {"INFO", "WARN", "ERROR", "FATAL"}; return v < 4 ? a[v] : "ERROR"; }
 const char *code_text(unsigned v) {
-    static const char *const a[] = {"boot", "transition", "pll", "network", "sensors", "emergency", "ota", "heap"};
-    return v < 8 ? a[v] : "unknown";
+    static const char *const a[] = {"boot", "transition", "pll", "network", "sensors", "emergency", "ota", "heap", "nvs"};
+    return v < 9 ? a[v] : "unknown";
 }
 const char *stage_text(int v) { static const char *const a[] = {"ok", "open", "read", "integrity", "write", "commit", "task"}; return v >= 0 && v < 7 ? a[v] : "unknown"; }
 
@@ -159,6 +159,18 @@ void persist_if_due() {
     storage_error = err; storage_stage = err == ESP_OK ? 0 : stage;
     if (err == ESP_OK) { active_slot = active_slot == 0 ? 1 : 0; saved_generation = copy.generation; last_saved_utc = utc; have_flash = true; }
 }
+void observe_storage() {
+    static int archive_previous = 0, journal_previous = 0;
+    const int archive_error = turbo::archive_storage_error(), journal_error = storage_error.load();
+    if (archive_error != archive_previous) {
+        record(Code::Storage, archive_error ? Level::Error : Level::Info, unsigned(archive_previous), unsigned(archive_error), archive_error ? "archive_storage_failed" : "archive_storage_recovered");
+        archive_previous = archive_error;
+    }
+    if (journal_error != journal_previous) {
+        record(Code::Storage, journal_error ? Level::Error : Level::Info, unsigned(journal_previous), unsigned(journal_error), journal_error ? "journal_storage_failed" : "journal_storage_recovered");
+        journal_previous = journal_error;
+    }
+}
 void worker(void *) {
     unsigned old_status = ~0u, old_phase = ~0u, old_flags = ~0u, old_alloc = 0;
     uint32_t old_sessions[AF_POOLS]{}; bool old_connected[AF_POOLS]{}, old_wifi = false;
@@ -166,6 +178,7 @@ void worker(void *) {
     uint32_t last_sample = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+        observe_storage();
         const Sample s = sample();
         const auto status = unsigned(g_state.status), phase = unsigned(g_state.tuner.phase);
         if (old_status != status) record(Code::Transition, status == unsigned(SysStatus::Fault) || status == unsigned(SysStatus::Overheat) ? Level::Error : Level::Info, old_status, status, "system_status");
@@ -217,6 +230,7 @@ void start() {
     const auto reset = esp_reset_reason();
     const bool abnormal = reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT || reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT || reset == ESP_RST_BROWNOUT;
     record(Code::Boot, abnormal ? Level::Error : Level::Info, 0, unsigned(reset), "esp_reset_reason");
+    observe_storage();
     if (xTaskCreate(worker, "event_journal", 6144, nullptr, 1, nullptr) != pdPASS) { storage_error = ESP_FAIL; storage_stage = 6; }
 }
 esp_err_t download(httpd_req_t *req) {

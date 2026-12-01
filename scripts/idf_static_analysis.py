@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Analyze resolved production compile commands inside the ESP-IDF container."""
 import json
+import re
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +36,15 @@ def main():
     # release's default analysis remains active when exhaustive mode is absent.
     if "--check-level" in help_text:
         command.append("--check-level=exhaustive")
+    # Import target compiler facts absent from compile_commands.json. Mbed TLS
+    # requires CHAR_BIT; host assumptions must not select a false #error branch.
+    compiler = shlex.split(selected[0]["command"])[0]
+    definitions = subprocess.check_output([compiler, "-dM", "-E", "-x", "c++", "/dev/null"], text=True)
+    (reports / "target-compiler-predefines.txt").write_text(definitions)
+    char_bits = re.search(r"^#define __CHAR_BIT__ (\d+)$", definitions, re.M)
+    if not char_bits or char_bits.group(1) != "8":
+        raise ValueError("Unexpected target char width; refusing incorrect analyzer model")
+    command.extend(["--platform=unix32", "-D__CHAR_BIT__=" + char_bits.group(1), "-DCHAR_BIT=" + char_bits.group(1)])
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (reports / "cppcheck-idf.txt").write_text(result.stdout)
     print(result.stdout)

@@ -58,7 +58,7 @@ inline bool valid(const Checkpoint &c) {
         c.crc != crc32(&c, offsetof(Checkpoint, crc))) return false;
     for (unsigned i = 0; i < c.count; ++i) {
         const auto &e = c.events[i];
-        if (e.code > 7 || e.level > 3 || !memchr(e.reason, 0, sizeof(e.reason)) ||
+        if (e.code > 8 || e.level > 3 || !memchr(e.reason, 0, sizeof(e.reason)) ||
             !memchr(e.sample.telemetry_fault, 0, sizeof(e.sample.telemetry_fault)) ||
             !memchr(e.sample.last_fault, 0, sizeof(e.sample.last_fault)) ||
             !memchr(e.sample.archive_stage, 0, sizeof(e.sample.archive_stage))) return false;

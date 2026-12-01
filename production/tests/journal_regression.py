@@ -60,7 +60,7 @@ namespace hunter{WorkSnapshot work_snapshot(int i){return {unsigned(i+3),unsigne
 namespace turbo {
 bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
 RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"stale_power","telemetry"};}
-bool archive_persisted(){return false;}int archive_storage_error(){return 0x1105;}const char*archive_storage_stage(){return "write";}
+int archive_error=0x1105;bool archive_persisted(){return false;}int archive_storage_error(){return archive_error;}const char*archive_storage_stage(){return "write";}
 unsigned archive_snapshot(Point *p,unsigned count){if(!count)return 0;*p=Point{800,1210,24,1634,1600,1700000000,30,200,55,60,5};return 1;}
 }
 static std::map<std::string,std::vector<unsigned char>> saved,pending;
@@ -89,7 +89,14 @@ int main(){
  g_state.freq_mhz=838;g_state.core_mv=1230;g_state.pin=25.3f;g_state.vin=5.1f;g_state.vout=1.23f;
  g_state.iin=4.96f;g_state.iout=19;g_state.chip_temp_max=56;g_state.vr_temp=63;
  g_state.telemetry_ms=30000;g_state.hash_counter_ms=29000;g_state.power_sample_ms=28000;
- journal::start();journal::record(journal::Code::Transition,journal::Level::Error,3,8,"telemetry");
+ journal::start();
+ const auto storage_edge=journal::events.next;
+ for(unsigned i=0;i<1000;++i)journal::observe_storage();
+ assert(journal::events.next==storage_edge);
+ turbo::archive_error=0;journal::observe_storage();assert(journal::events.next==storage_edge+1);
+ turbo::archive_error=0x1105;journal::observe_storage();assert(journal::events.next==storage_edge+2);
+ assert(journal::critical.events[journal::critical.count-1].code==unsigned(journal::Code::Storage));
+ journal::record(journal::Code::Transition,journal::Level::Error,3,8,"telemetry");
  const auto &fault=journal::critical.events[journal::critical.count-1];
  assert(fault.sample.actual_mhz==838&&fault.sample.requested_mhz==838&&fault.sample.watts==25.3f);
  assert(fault.sample.recovery_attempt==3&&fault.sample.archive_error==0x1105);
