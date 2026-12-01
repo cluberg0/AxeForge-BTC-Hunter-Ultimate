@@ -1,0 +1,22 @@
+{
+  "official_cli": "5.1.0",
+  "binary_release": "bin-v5.1.0",
+  "blocks": "0.1.0-rc.5",
+  "telemetry": "off",
+  "cache_warming": "off",
+  "agent_proxy_enabled": false,
+  "model_configuration_and_hooks_unchanged": true,
+  "firmware_source_unchanged": true,
+  "firmware_source_commit": "8f01d783f6560d55dce96ba20ff652ba092f08f4",
+  "adapter_sha256": "1d097511a293d2ad54cba75f1023ead00677b4b240bc6741318a109fd3e5b278",
+  "adapter_unit_tests": 10,
+  "benchmark_cases": 12,
+  "network_isolation": "unshare -Urn; no external routes",
+  "runtime_processing": "local; no paid APIs",
+  "capabilities": {
+    "read_less": "verified shrink/compress and byte-exact recovery",
+    "waste_fixes": "local analyzer works; zero accessible Codex sessions; live savings unmeasured",
+    "blocks": "verified json-peek block and registry hash",
+    "browse": "verified snapshot/eval/recovery/close against loopback HTTP fixture; data URI blocked by unchanged policy"
+  }
+}

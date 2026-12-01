@@ -1,0 +1,24 @@
+[
+  {
+    "stage": "Initial isolated benchmark batch",
+    "exit_code": 1,
+    "measurement_report_produced": false,
+    "error": "AssertionError: {'raw_retrieve_exit_code': 0, 'raw_byte_exact': True, 'raw_sha256_matches': True, 'failure_and_error_lines_retained': False}",
+    "cause": "Benchmark checker matched the substring fail in passing descriptions such as failover.",
+    "correction": "Check standalone critical words; raw recovery checks passed before the assertion. The subsequent adapter status correction is recorded in the final benchmark runtime hash."
+  },
+  {
+    "stage": "First complete batch: Waste Fixes companion lookup",
+    "command": ["/workspace/caveman-runtime/node_modules/.bin/caveman", "learn", "--plain", "--no-remember", "--sources", "codex", "--since", "7d"],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "spawnSync caveman-proxy ENOENT\n",
+    "cause": "Private fresh CAVEMAN_HOME did not contain a proxy companion and the installed companion was not on PATH.",
+    "correction": "Bind CAVEMAN_PROXY_BIN to the already installed official companion for local learn only; no proxy listener or provider request is started."
+  },
+  {
+    "stage": "Native automatic content detection on actual files",
+    "observation": "The engine classified build.log as text and left it unchanged; the manifest JSON had no array elision and was also unchanged. These no-savings cases remain in the final report.",
+    "followup": "Also measure the explicit known log type and the official shrink --file terminal entry point, without altering source fixtures."
+  }
+]

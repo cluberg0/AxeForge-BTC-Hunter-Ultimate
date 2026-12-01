@@ -80,3 +80,16 @@ Work is in progress. No new BIN has yet been built or labelled ready.
 
 - Run46562384377 at b26c56c compiled the ESP32-S3 image, but target analysis found the same surplus-format-argument pattern in Stratum set_status. Split literal-message and formatted-message overloads without suppressing the diagnostic.
 - The latest user protocol prohibits full builds and full suites. Only a focused production formatter check is authorized; the fix will be committed with CI skipped. A new verified OTA/release remains blocked until a full production build is authorized again.
+
+## Verified firmware artifact
+
+- User subsequently resumed production delivery. Workflow_dispatch46564329961 passed every configured gate at `8f01d783f6560d55dce96ba20ff652ba092f08f4`.
+- Independent downloaded-image/source/manifest validation passed. BIN2020336bytes, SHA256 `24ac4ebc500426436f9665f931dd3b512b962c3f874af235dd8bc84d51e99ef7`; source ZIP347 upstream files, all bundled hashes match. Hardware testing remains outstanding.
+- Files: `/workspace/deliverables/axeforge-gamma601/`. Release asset upload returnedHTTP401 at uploads.github.com; kept release464226307 as DRAFT, with0assets and no public tag. The validated Actions artifact remains available. No old BIN was substituted.
+
+## Caveman integration
+
+- Official CLI5.1.0 and signed companions installed; Blocks0.1.0-rc.5 checksum verified. Official skill and read-only json-peek block are tracked. AGENTS uses local tools automatically without provider routing or model/effort changes.
+- Telemetry and cache warming disabled before CLI use. Browse and benchmark tests used network namespaces without external routes; no paid API calls. Codex configuration/hooks fingerprints stayed unchanged.
+- Read Less25.29%, native-test summary18.17%, fullJSONminification5.31% under independent o200k_base counting; byte-exact retrieval verified. Negative RLE/Blocks results and empty Waste Fixes history are recorded rather than hidden.
+- Scoped validation:10 adapter unit tests and12 benchmark cases. No firmware source changes or firmware rebuilds belong to this integration.

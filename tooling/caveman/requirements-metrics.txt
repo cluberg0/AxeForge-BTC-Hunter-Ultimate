@@ -1,0 +1,2 @@
+# Independent reference BPE counter; runtime compaction remains stdlib-only.
+tiktoken==0.12.0

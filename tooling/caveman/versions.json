@@ -1,0 +1,12 @@
+{
+  "upstream": "https://github.com/JuliusBrussee/caveman",
+  "sourceTag": "v5.1.0",
+  "sourceCommit": "35c0b3066f039a5e49f07faec2585270da15e37f",
+  "npmPackage": "@caveman-ai/cli",
+  "npmVersion": "5.1.0",
+  "npmIntegrity": "sha512-yLKXjT3N4tqO+2APLJSdqg/hXd3Cuwp8Wi1sZv7TaxTO9jENdyKSDTOmY++CDxTlfwX/OjBK9pdUPn1/c7gkHQ==",
+  "binaryRelease": "bin-v5.1.0",
+  "blocksSource": "https://github.com/caveman-ai/blocks",
+  "blocksTag": "v0.1.0-rc.5",
+  "blocksCommit": "f7210f72f439c416db274520a7cffdaf9a935478"
+}

@@ -1,0 +1,715 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-01T03:20:20.297035+00:00",
+  "tokenizer": {
+    "implementation": "tiktoken",
+    "version": "0.12.0",
+    "encoding": "o200k_base",
+    "encoding_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+    "encoding_cache_prewarmed_outside_namespace": true,
+    "encoding_static_mirror": "https://raw.githubusercontent.com/zurawiki/tiktoken-rs/main/tiktoken-rs/assets/o200k_base.tiktoken",
+    "billing_measurement": false
+  },
+  "measurement": "input bytes vs sum of independent BPE counts for entire stdout and stderr; no byte/character token estimate",
+  "network": {
+    "namespace": "net:[4026532303]",
+    "interfaces": [
+      "lo"
+    ],
+    "ipv4_routes": [],
+    "ipv6_nonloopback_routes": [],
+    "isolation": "fresh user/network namespace; no external network path"
+  },
+  "privacy_env": {
+    "DO_NOT_TRACK": "1",
+    "CAVEMAN_TELEMETRY": "0",
+    "CAVEMAN_CACHE_WARM": "off"
+  },
+  "reproduction": {
+    "argv": [
+      "unshare",
+      "-Urn",
+      "--",
+      "/workspace/caveman-metrics/bin/python",
+      "tooling/caveman/benchmark.py",
+      "--native-log",
+      "/workspace/session-recovery-final-native.log",
+      "--manifest",
+      "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+      "--build-log",
+      "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+      "--cli",
+      "/workspace/caveman-runtime/node_modules/.bin/caveman",
+      "--engine",
+      "/home/agent/.caveman/bin/caveman-engine",
+      "--proxy",
+      "/home/agent/.caveman/bin/caveman-proxy",
+      "--blocks",
+      "/workspace/caveman-blocks-download/caveman-blocks",
+      "--state-dir",
+      "/workspace/caveman-metrics/benchmark-state",
+      "--browse-evidence",
+      "/workspace/caveman-browse-test/verified-result.json",
+      "--prior-attempts",
+      "tooling/caveman/reports/benchmark-attempts.json"
+    ],
+    "environment": {
+      "DO_NOT_TRACK": "1",
+      "CAVEMAN_TELEMETRY": "0",
+      "CAVEMAN_CACHE_WARM": "off",
+      "TIKTOKEN_CACHE_DIR": "/workspace/caveman-metrics/tiktoken-cache"
+    }
+  },
+  "runtime": {
+    "cli": {
+      "version": "5.1.0",
+      "binary_release": "bin-v5.1.0"
+    },
+    "engine": {
+      "capabilities": [
+        "compress",
+        "detect",
+        "retrieve",
+        "stats",
+        "registry",
+        "toon",
+        "pixel",
+        "evals"
+      ],
+      "schema": "caveman.engine.version.v1",
+      "version": "bin-v5.1.0"
+    },
+    "cli_path": "/workspace/caveman-runtime/node_modules/.bin/caveman",
+    "engine_path": "/home/agent/.caveman/bin/caveman-engine",
+    "proxy_path": "/home/agent/.caveman/bin/caveman-proxy",
+    "engine_sha256": "40e8649e16bd1dce56e6aa9e5b41eadbd7ddd50b754c37eaf13e9943c2693c11",
+    "adapter_sha256": "1d097511a293d2ad54cba75f1023ead00677b4b240bc6741318a109fd3e5b278",
+    "blocks_sha256": "edb917309d776e5b12aa009334049da1ca8ea4de33679490df284e6f7682a006"
+  },
+  "cases": [
+    {
+      "case": "adapter logs: native regression",
+      "input_bytes": 11018,
+      "input_sha256": "99a0cb4af42ea148502d24886c4c4c2ff642b4905ef163e0ba15075bc4c6be46",
+      "input_tokens": 3120,
+      "stdout_bytes": 13104,
+      "stdout_sha256": "d6c2a0cff9040063ea62ce88cee348f3d5ae751f5dd544de42a510fcaeb190b2",
+      "stdout_tokens": 3675,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 3675,
+      "savings_percent": -17.7885,
+      "exit_code": 0,
+      "source_path": "/workspace/session-recovery-final-native.log",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "logs",
+        "/workspace/session-recovery-final-native.log",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw"
+      ],
+      "category": "lossless exact-line RLE with raw recovery",
+      "metadata": {
+        "mode": "logs",
+        "status": "ok",
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-lk45r__9.bin",
+          "sha256": "99a0cb4af42ea148502d24886c4c4c2ff642b4905ef163e0ba15075bc4c6be46",
+          "bytes": 11018
+        }
+      },
+      "checks": {
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true,
+        "display_rle_byte_exact": true
+      }
+    },
+    {
+      "case": "adapter logs: actual build",
+      "input_bytes": 183523,
+      "input_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+      "input_tokens": 61388,
+      "stdout_bytes": 224132,
+      "stdout_sha256": "ca3bebfa2aa69818d799ddac5a74db6c176f9d37c5a506b83b0938dab28f8297",
+      "stdout_tokens": 73796,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 73796,
+      "savings_percent": -20.2124,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "logs",
+        "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw"
+      ],
+      "category": "lossless exact-line RLE with raw recovery",
+      "metadata": {
+        "mode": "logs",
+        "status": "ok",
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-t62xlvew.bin",
+          "sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+          "bytes": 183523
+        }
+      },
+      "checks": {
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true,
+        "display_rle_byte_exact": true
+      }
+    },
+    {
+      "case": "adapter JSON: full manifest",
+      "input_bytes": 244648,
+      "input_sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+      "input_tokens": 105716,
+      "stdout_bytes": 233502,
+      "stdout_sha256": "1930ca3104a062e96158b0f8cff61a476f6237ad0aca05ed5bf16ba0dd79793e",
+      "stdout_tokens": 100105,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 100105,
+      "savings_percent": 5.3076,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "json",
+        "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw"
+      ],
+      "category": "lossless JSON minification with raw recovery",
+      "metadata": {
+        "mode": "json",
+        "status": "ok",
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-at3rd4wg.bin",
+          "sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+          "bytes": 244648
+        }
+      },
+      "checks": {
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true,
+        "json_value_matches": true
+      }
+    },
+    {
+      "case": "adapter JSON: manifest key projection",
+      "input_bytes": 244648,
+      "input_sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+      "input_tokens": 105716,
+      "stdout_bytes": 424,
+      "stdout_sha256": "6dba8ace404e181b231612d44872cb69ffd54786f63164c74ce64ff7976bbd9b",
+      "stdout_tokens": 159,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 159,
+      "savings_percent": 99.8496,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "json",
+        "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw",
+        "--keys",
+        "artifact",
+        "commit",
+        "imageSize"
+      ],
+      "category": "projection with byte-exact raw recovery",
+      "metadata": {
+        "mode": "json",
+        "status": "ok",
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-bah5wt9q.bin",
+          "sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+          "bytes": 244648
+        },
+        "projected": true,
+        "selected_keys": [
+          "artifact",
+          "commit",
+          "imageSize"
+        ],
+        "omitted_count": 9
+      },
+      "checks": {
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true
+      }
+    },
+    {
+      "case": "adapter tests: native regression",
+      "input_bytes": 11018,
+      "input_sha256": "99a0cb4af42ea148502d24886c4c4c2ff642b4905ef163e0ba15075bc4c6be46",
+      "input_tokens": 3120,
+      "stdout_bytes": 8227,
+      "stdout_sha256": "56ae275a4a3d9d39d9f39c09ec1d37e306e0bf34d2d3bb6f47fdaff0d1e99b86",
+      "stdout_tokens": 2553,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 2553,
+      "savings_percent": 18.1731,
+      "exit_code": 0,
+      "source_path": "/workspace/session-recovery-final-native.log",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "tests",
+        "/workspace/session-recovery-final-native.log",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw"
+      ],
+      "category": "projection with byte-exact raw recovery",
+      "metadata": {
+        "mode": "tests",
+        "status": "ok",
+        "passed": 29,
+        "collapsed_pass_lines": 29,
+        "failure_lines": 0,
+        "warning_lines": 0,
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-616syq56.bin",
+          "sha256": "99a0cb4af42ea148502d24886c4c4c2ff642b4905ef163e0ba15075bc4c6be46",
+          "bytes": 11018
+        }
+      },
+      "checks": {
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true,
+        "api_diagnostics_retained": true,
+        "passing_fixture_not_marked_failed": true
+      }
+    },
+    {
+      "case": "adapter command: controlled exit 7",
+      "input_bytes": 4248,
+      "input_sha256": "d62c6021192a61a22704b6a7bfb38d2e5fb508e70523c3eb5d9cc0c5cf913732",
+      "input_tokens": 734,
+      "stdout_bytes": 1193,
+      "stdout_sha256": "aa08d7204724bcd5ca58f3000daae83bfaa4e730873327373c0bc370a1a734f0",
+      "stdout_tokens": 331,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 331,
+      "savings_percent": 54.9046,
+      "exit_code": 7,
+      "category": "controlled functional fixture; display projection with raw recovery",
+      "command": [
+        "/workspace/caveman-metrics/bin/python",
+        "/workspace/AxeForge-BTC-Hunter-Ultimate/tooling/caveman/compact.py",
+        "command",
+        "--cache-dir",
+        "/workspace/caveman-metrics/benchmark-state/raw",
+        "--max-display-lines",
+        "6",
+        "--",
+        "/workspace/caveman-metrics/bin/python",
+        "-u",
+        "-c",
+        "import sys\nfor i in range(120): print('status: controlled command fixture')\nprint(sys.argv[1])\nprint('ERROR: deliberate exit 7', file=sys.stderr)\nsys.exit(7)",
+        "literal;$(not-a-shell)"
+      ],
+      "metadata": {
+        "mode": "command",
+        "status": "failed",
+        "argv": [
+          "/workspace/caveman-metrics/bin/python",
+          "-u",
+          "-c",
+          "import sys\nfor i in range(120): print('status: controlled command fixture')\nprint(sys.argv[1])\nprint('ERROR: deliberate exit 7', file=sys.stderr)\nsys.exit(7)",
+          "literal;$(not-a-shell)"
+        ],
+        "returncode": 7,
+        "success": false,
+        "capture_complete": true,
+        "original_exit_status_available": true,
+        "streams": "stdout+stderr",
+        "raw": {
+          "path": "/workspace/caveman-metrics/benchmark-state/raw/raw-fvbl5971.bin",
+          "sha256": "d62c6021192a61a22704b6a7bfb38d2e5fb508e70523c3eb5d9cc0c5cf913732",
+          "bytes": 4248
+        },
+        "display": {
+          "lines": [
+            {
+              "line_number": 1,
+              "line": "status: controlled command fixture\n"
+            },
+            {
+              "line_number": 2,
+              "line": "status: controlled command fixture\n"
+            },
+            {
+              "line_number": 3,
+              "line": "status: controlled command fixture\n"
+            },
+            {
+              "line_number": 4,
+              "line": "status: controlled command fixture\n"
+            },
+            {
+              "line_number": 5,
+              "line": "status: controlled command fixture\n"
+            },
+            {
+              "line_number": 122,
+              "line": "ERROR: deliberate exit 7\n"
+            }
+          ],
+          "total_lines": 122,
+          "omitted_lines": 116,
+          "critical_lines": 1,
+          "critical_lines_omitted": 0,
+          "failure_lines": 1,
+          "warning_lines": 0,
+          "clipped_lines": 0,
+          "notice": "Display only; complete captured bytes and all trace context are in raw."
+        }
+      },
+      "checks": {
+        "exit_7_preserved": true,
+        "failed_status": true,
+        "error_visible": true,
+        "capture_complete": true,
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "raw_sha256_matches": true,
+        "literal_argument_preserved": true
+      }
+    },
+    {
+      "case": "Read Less: build.log (auto)",
+      "input_bytes": 183523,
+      "input_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+      "input_tokens": 61388,
+      "stdout_bytes": 183523,
+      "stdout_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+      "stdout_tokens": 61388,
+      "stderr_bytes": 129,
+      "stderr_tokens": 36,
+      "output_tokens": 61424,
+      "savings_percent": -0.0586,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+      "command": [
+        "/workspace/caveman-runtime/node_modules/.bin/caveman",
+        "tools",
+        "compress"
+      ],
+      "metadata": {
+        "content_type": "text",
+        "tokens_before": 61388,
+        "tokens_after": 61388,
+        "token_count_basis": "o200k_base",
+        "ratio": 0,
+        "basis": "inferred"
+      },
+      "checks": {
+        "recovery_handle_emitted": false,
+        "stdout_is_original": true
+      },
+      "category": "native compressed view; semantic completeness not established"
+    },
+    {
+      "case": "Read Less: build-manifest.json (auto)",
+      "input_bytes": 244648,
+      "input_sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+      "input_tokens": 105716,
+      "stdout_bytes": 244648,
+      "stdout_sha256": "3965f19fc135ce0faf891f5344ce2cddc9138650b5c69b9491ae0ece48a231ba",
+      "stdout_tokens": 105716,
+      "stderr_bytes": 131,
+      "stderr_tokens": 36,
+      "output_tokens": 105752,
+      "savings_percent": -0.0341,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/ota/build-manifest.json",
+      "command": [
+        "/workspace/caveman-runtime/node_modules/.bin/caveman",
+        "tools",
+        "compress"
+      ],
+      "metadata": {
+        "content_type": "json",
+        "tokens_before": 105716,
+        "tokens_after": 105716,
+        "token_count_basis": "o200k_base",
+        "ratio": 0,
+        "basis": "inferred"
+      },
+      "checks": {
+        "recovery_handle_emitted": false,
+        "stdout_is_original": true
+      },
+      "category": "native compressed view; semantic completeness not established"
+    },
+    {
+      "case": "Read Less: build.log (--type log)",
+      "input_bytes": 183523,
+      "input_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+      "input_tokens": 61388,
+      "stdout_bytes": 139212,
+      "stdout_sha256": "337f6c46cab0bd07add8e4e092cbd4cd67ce8e7a978408fdf84d4e5f80cdb86b",
+      "stdout_tokens": 46755,
+      "stderr_bytes": 242,
+      "stderr_tokens": 78,
+      "output_tokens": 46833,
+      "savings_percent": 23.7098,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+      "command": [
+        "/workspace/caveman-runtime/node_modules/.bin/caveman",
+        "tools",
+        "compress",
+        "--type",
+        "log"
+      ],
+      "metadata": {
+        "content_type": "log",
+        "tokens_before": 61388,
+        "tokens_after": 46755,
+        "token_count_basis": "o200k_base",
+        "ratio": 0.238369062357464,
+        "basis": "inferred",
+        "recovery_handle": "ccr_650b7083810525b5a8406ae8067f0588",
+        "method": "log",
+        "lossless_to_model": false
+      },
+      "checks": {
+        "recovery_handle_emitted": true,
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "retrieved_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23"
+      },
+      "category": "native compressed view; semantic completeness not established"
+    },
+    {
+      "case": "Read Less: build.log (shrink --file)",
+      "input_bytes": 183523,
+      "input_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23",
+      "input_tokens": 61388,
+      "stdout_bytes": 136003,
+      "stdout_sha256": "8b2213cf638b1a894bf5c1987a34e8c22a8fa6a43e3cfd5bad3bfc3d64a3e23a",
+      "stdout_tokens": 45785,
+      "stderr_bytes": 253,
+      "stderr_tokens": 79,
+      "output_tokens": 45864,
+      "savings_percent": 25.2883,
+      "exit_code": 0,
+      "source_path": "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log",
+      "command": [
+        "/workspace/caveman-runtime/node_modules/.bin/caveman",
+        "tools",
+        "shrink",
+        "--file",
+        "/workspace/deliverables/axeforge-gamma601/evidence/reports/build.log"
+      ],
+      "metadata": {
+        "content_type": "terminal",
+        "tokens_before": 61388,
+        "tokens_after": 45733,
+        "token_count_basis": "o200k_base",
+        "ratio": 0.2550172672183489,
+        "basis": "inferred",
+        "recovery_handle": "ccr_650b7083810525b5a8406ae8067f0588",
+        "method": "terminal",
+        "lossless_to_model": false
+      },
+      "checks": {
+        "recovery_handle_emitted": true,
+        "raw_retrieve_exit_code": 0,
+        "raw_byte_exact": true,
+        "retrieved_sha256": "650b7083810525b5a8406ae8067f05881813981ad14505024eea40d8c442ab23"
+      },
+      "category": "native compressed view; semantic completeness not established"
+    },
+    {
+      "case": "Blocks: registered json-peek fixture",
+      "input_bytes": 498,
+      "input_sha256": "ea02271ddf274fb2900d21061850388d092dd2b81dd68bf098200834d0777709",
+      "input_tokens": 177,
+      "stdout_bytes": 631,
+      "stdout_sha256": "c92e2658506fa481283660ae58b5178f605762250422e1c4753d7c70efee9459",
+      "stdout_tokens": 206,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 206,
+      "savings_percent": -16.3842,
+      "exit_code": 0,
+      "source_path": "/workspace/AxeForge-BTC-Hunter-Ultimate/.blocks/fixtures/json-peek/sample.json",
+      "command": [
+        "/workspace/caveman-blocks-download/caveman-blocks",
+        "run",
+        "json-peek",
+        "--path",
+        ".blocks/fixtures/json-peek/sample.json",
+        "--depth",
+        "2"
+      ],
+      "category": "shape/sample projection; not lossless",
+      "metadata": {
+        "kind": "object",
+        "keys": [
+          "name",
+          "version",
+          "description",
+          "owner",
+          "tags",
+          "releases",
+          "stars",
+          "archived",
+          "owner.login",
+          "owner.id",
+          "owner.site",
+          "releases[].tag",
+          "releases[].date",
+          "releases[].assets"
+        ],
+        "rows": 1,
+        "sample": {
+          "name": "caveman-blocks",
+          "version": "0.1.0",
+          "description": "Turns the scripts coding agents already write into a verifie...",
+          "owner": "{\"login\": \"caveman\", \"id\": 42, \"site\": {\"url\": \"https://exam...",
+          "tags": [
+            "agents",
+            "scripts",
+            "json"
+          ],
+          "releases": "[{\"tag\": \"v0.1.0\", \"date\": \"2026-10-03\", \"assets\": 3}, {\"tag...",
+          "stars": 128,
+          "archived": false
+        },
+        "truncated": true
+      },
+      "checks": {
+        "source_unchanged": true,
+        "no_recovery_guarantee": true
+      }
+    },
+    {
+      "case": "Browse: preverified Pricing query",
+      "input_bytes": 826356,
+      "input_sha256": "4b4dbe34d2cc1061441eb89df0be2a61f275cd4783572ab2dc9c03dfa88ce111",
+      "input_tokens": 216577,
+      "stdout_bytes": 285,
+      "stdout_sha256": "1f1c98fdf0bf7beaa27ec4b6d3cddc441bd19424b894a5c0adbd594a47f21569",
+      "stdout_tokens": 89,
+      "stderr_bytes": 0,
+      "stderr_tokens": 0,
+      "output_tokens": 89,
+      "savings_percent": 99.9589,
+      "exit_code": 0,
+      "category": "query-filtered AX-tree projection; NOT general compression",
+      "metadata": {
+        "uids": "page \"Offline Caveman Browse Fixture\"\n  main\n    heading \"Pricing\"\n    table \"Local pricing comparison\"",
+        "recovery_handle": "ccr_6f38980e5fef64e6bf2a8523956dbb25",
+        "tokens_before": 216577,
+        "view_tokens": 23,
+        "tokens_after": 89,
+        "ratio": 0.9995890607035834,
+        "basis": "inferred"
+      },
+      "checks": {
+        "recovered_tree_contains_plan_200": true
+      },
+      "source_evidence": "/workspace/caveman-browse-test/verified-result.json"
+    }
+  ],
+  "browse": {
+    "available": true,
+    "verified_functionally": true,
+    "source_evidence": "/workspace/caveman-browse-test/verified-result.json",
+    "transport": "inert HTML served only at 127.0.0.1 inside a fresh unshare -Urn network namespace",
+    "independent_reference_tokens": 216577,
+    "complete_snapshot_tokens": 89,
+    "limitations": [
+      "Browser Chromium sandbox was disabled for this dedicated inert-fixture test inside a mapped-root user namespace.",
+      "No packet capture was taken; isolation establishes lack of an external network path.",
+      "This verifies local CLI Browse behavior only; no live service/API/provider-proxy integration was enabled or claimed.",
+      "Retokenized prior artifacts; Browse was not rerun by this benchmark.",
+      "Source is the recovered AX tree, not HTML or independent precapture bytes.",
+      "Query selection omits page content; this ratio cannot establish general compression savings."
+    ]
+  },
+  "prior_attempts": [
+    {
+      "stage": "Initial isolated benchmark batch",
+      "exit_code": 1,
+      "measurement_report_produced": false,
+      "error": "AssertionError: {'raw_retrieve_exit_code': 0, 'raw_byte_exact': True, 'raw_sha256_matches': True, 'failure_and_error_lines_retained': False}",
+      "cause": "Benchmark checker matched the substring fail in passing descriptions such as failover.",
+      "correction": "Check standalone critical words; raw recovery checks passed before the assertion. The subsequent adapter status correction is recorded in the final benchmark runtime hash."
+    },
+    {
+      "stage": "First complete batch: Waste Fixes companion lookup",
+      "command": [
+        "/workspace/caveman-runtime/node_modules/.bin/caveman",
+        "learn",
+        "--plain",
+        "--no-remember",
+        "--sources",
+        "codex",
+        "--since",
+        "7d"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "spawnSync caveman-proxy ENOENT\n",
+      "cause": "Private fresh CAVEMAN_HOME did not contain a proxy companion and the installed companion was not on PATH.",
+      "correction": "Bind CAVEMAN_PROXY_BIN to the already installed official companion for local learn only; no proxy listener or provider request is started."
+    },
+    {
+      "stage": "Native automatic content detection on actual files",
+      "observation": "The engine classified build.log as text and left it unchanged; the manifest JSON had no array elision and was also unchanged. These no-savings cases remain in the final report.",
+      "followup": "Also measure the explicit known log type and the official shrink --file terminal entry point, without altering source fixtures."
+    }
+  ],
+  "waste_fixes": {
+    "command": [
+      "/workspace/caveman-runtime/node_modules/.bin/caveman",
+      "learn",
+      "--plain",
+      "--no-remember",
+      "--sources",
+      "codex",
+      "--since",
+      "7d"
+    ],
+    "exit_code": 0,
+    "stdout": "no Claude Code, Codex, Gemini CLI, opencode, aider or Pi sessions found in the last 7 days. A score needs the same text repeated in at least 3 sessions. Use your agent a few times (for example `caveman claude`), then run `caveman learn` again\n\nreport: /workspace/caveman-metrics/benchmark-state/native-home/reports/caveman-learn.html\n",
+    "stderr": "reading codex sessions from the last 7d…\nsessions found: none · scoring…\n",
+    "observed_session_count": 0,
+    "conclusion": "Local analysis only; no measurable live-history token savings established. No implementation or cache warming requested."
+  },
+  "limitations": [
+    "o200k_base is a named reference encoding; GPT-6 billed tokens and monetary savings were not measured.",
+    "JSON minification removes insignificant whitespace; raw recovery, not minification alone, restores original formatting bytes.",
+    "Exact-line RLE is reversible but JSON envelopes can expand ordinary logs; negative savings are reported.",
+    "Tests and command displays are projections with complete raw recovery; their displayed details are selected or collapsed.",
+    "Manifest --keys and Blocks json-peek select or truncate information; their ratios are not lossless compression ratios.",
+    "Read Less ratios measure compressed views. Successful byte-exact CCR retrieval does not prove every fact remains visible in the compressed view.",
+    "Browse is a separately verified local HTTP fixture; its query-filtered ratio is not a general compression benchmark.",
+    "Controlled exit-7 command is a functional guard, not a representative production savings workload.",
+    "Recovery retrieval reintroduces original tokens when used; retrieval cost, surrounding prompts, remote APIs and live agent integration were not measured.",
+    "Private recovery stores persist outside Git at /workspace/caveman-metrics/benchmark-state; keep them private and delete when no longer needed.",
+    "All benchmark CLI calls inherited network isolation and privacy environment. No packet capture was taken; the namespace had no external network path."
+  ]
+}
