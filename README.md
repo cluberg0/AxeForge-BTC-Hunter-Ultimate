@@ -1,8 +1,8 @@
 # AxeForge BTC Hunter Ultimate — Gamma601
 
-Проверенный OTA для пользовательского испытания: [BIN 1.4.10-PROD-fe7ec11](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-fe7ec11/axeforge-gamma601-1.4.10-PROD-fe7ec11.bin), [SHA256SUMS](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-fe7ec11/SHA256SUMS.txt), [релиз с исходниками и документами](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-fe7ec11). Исправлены выявленные на8f01d78 проблемы хранения и ложного сетевого отката; повторная проверка заполненной NVS и24–72 часа на устройстве остаются необходимыми.
+Проверенный OTA для пользовательского испытания: [BIN 1.4.10-PROD-9b804e0](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-9b804e0/axeforge-gamma601-1.4.10-PROD-9b804e0.bin), [SHA256SUMS](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/download/v1.4.10-PROD-9b804e0/SHA256SUMS.txt), [релиз с исходниками и документами](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-9b804e0). Исправлена потеря сведений об архиве при Configure→Start; новый CI и OTA проверены. Заполненная NVS и24–72 часа на устройстве требуют повторного физического испытания.
 
-В установленном `fe7ec11` журнал пользователя подтвердил повторную0x1105: компактная копия сохранилась, но следующая запись журнала и карты не поместилась. Дополнительное исправление цепочки Configure→Start и сохранности NVS проходит проверку; актуальные результаты — в [TEST_REPORT.md](TEST_REPORT.md).
+В предыдущем `fe7ec11` журнал пользователя подтвердил повторную0x1105: компактная копия сохранилась, но следующая запись журнала и карты не поместилась. Этот результат не выдаётся за успех NVS; причина и проверки дополнительного исправления описаны в [TEST_REPORT.md](TEST_REPORT.md).
 
 Локальная интеграция Caveman: [установка, реально работающие функции и измерения токенов](tooling/caveman/README.md). Она не меняет прошивку, модель или глубину рассуждений.
 

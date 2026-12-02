@@ -59,6 +59,8 @@
 
 Локальные actualproduction ASan/UBSan/Werror и строгая схемаTurbo GET прошли: Configure→Start, no-op безNVS/settings/latch reset, заполненная модельNVS с темиже580/148/176/128B, configchange/repair доconfigwrite, failedbootopen/read/retry, сохранностьA при записиB, neweremptyB не вытесняетнепустуюA, NoPoints+backoff. Journalformat128B неизменён, его sanitizer/CRC/RTC/stream tests PASS. Новый CI/BIN и реальная проверка полного цикла сохранения ожидаются; модель ёмкости не эмулирует физическое размещение страниц ESP-IDF.
 
+`9b804e071b19c848fe5f11c174c9cde4b1b61d2e` прошёл полный [CI46785447505](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46785447505), включая итоговую подготовку, все native/ASan/UBSan/API/static gates, Deslop, Chromium/WebKit, ESP-IDF5.3.2/ESP32-S3, targetCppcheck иOTAпроверку. Независимая повторная загрузка артефактов подтвердила ESP image, manifest иполный SourceZIP/хеши текущих compilerinputs. BIN2031024bytes, SHA256 `9834597e88b4ab4fc9088c63c9bc1cdaab4285414ec8c1d7cd0d7ed7c13b765c`,запасOTA2163280bytes. Новый образ готов к повторному пользовательскому испытанию; успешная реальная запись двух слотов и72h стабильность пока не подтверждены.
+
 ## Результаты исходного кандидата8f01d78
 
 Локальная чистая интеграция прошла: весь native ASan/UBSan набор и строгие5 API-контракты, журнал и fault injection, Chromium/WebKit, Deslop Python/3 inlineJS, Cppcheck/Clang-Tidy host production-конфигураций. Логи зафиксированы в PROGRESS.md. Все исходные регрессионные сценарии сохранены; изменены ожидания там, где контракт теперь требует немедленного отсутствующего показания вместо старого значения и down-only safe rollback.
