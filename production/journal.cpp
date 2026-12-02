@@ -343,6 +343,7 @@ esp_err_t download(httpd_req_t *req) {
     o.format(",\"journalHasValidCopy\":%s,\"journalPersisted\":%s,\"journalCapacityLimited\":%s", have_flash.load() ? "true" : "false", have_flash.load() && stored_format == 2 && current_generation == stored_generation && storage_error.load() == ESP_OK ? "true" : "false", storage_error.load() == 0x1105 || storage_error.load() == 0x110d ? "true" : "false");
     o.format(",\"journalSavedGeneration\":%lu,\"journalRamGeneration\":%lu", (unsigned long)stored_generation, (unsigned long)current_generation);
     o.format(",\"archivePersisted\":%s,\"archiveError\":%d,\"archiveStage\":\"%s\"", turbo::archive_persisted() ? "true" : "false", turbo::archive_storage_error(), turbo::archive_storage_stage());
+    o.format(",\"archiveKeeperSlot\":%d,\"archiveKeeperState\":\"%s\"", turbo::archive_keeper_slot(), turbo::archive_keeper_state());
     if (capacity_err == ESP_OK) o.format(",\"usedEntries\":%lu,\"freeEntries\":%lu", (unsigned long)stats.used_entries, (unsigned long)stats.free_entries);
     write_known_blob_sizes(o);
     o.text("},\"network\":{\"pools\":[");

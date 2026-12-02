@@ -99,7 +99,7 @@ inline const char *telemetry_detail_text(unsigned code) {
     return code < sizeof(names) / sizeof(names[0]) ? names[code] : nullptr;
 }
 inline const char *archive_stage_text(unsigned code) {
-    static const char *const names[] = {"ok", "open", "read", "integrity", "write", "commit", "readback", "deferred", "legacy_migration", "legacy_cleanup"};
+    static const char *const names[] = {"ok", "open", "read", "integrity", "write", "commit", "readback", "deferred", "legacy_migration", "legacy_cleanup", "no_compatible_points"};
     return code < sizeof(names) / sizeof(names[0]) ? names[code] : nullptr;
 }
 inline uint8_t compact_code(const char *text, const char *(*lookup)(unsigned)) {

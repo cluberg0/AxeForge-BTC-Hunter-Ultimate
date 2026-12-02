@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(prefix="axeforge-journal-") as tmp:
         "core/board_config.h": "#pragma once\n#define AF_NUM_ASICS 1\n",
         "core/hunter.h": "#pragma once\n#include <cstdint>\nnamespace hunter{struct WorkSnapshot{uint32_t missing=0,failed=0;};WorkSnapshot work_snapshot(int);}\n",
         "core/settings.h": "#pragma once\n#include <cstdint>\nstruct Settings{uint16_t freq_mhz=525;};namespace settings{Settings&get();}\n",
+        "core/turbo.h": f'#include "{project}/upstream/main/core/turbo.h"\nnamespace turbo{{int archive_keeper_slot();const char *archive_keeper_state();}}\n',
         "asic/bm13xx.h": "#pragma once\nnamespace asic{float frequency();bool pll_supported(float,float&);}\n",
         "net/wifi.h": "#pragma once\nnamespace wifi{bool connected();}\n",
         "stratum/pools.h": "#pragma once\n#include <cstdint>\nnamespace pools{uint32_t session_id(int);}\n",
@@ -62,6 +63,7 @@ namespace turbo {
 bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
 RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"power_sample_stale","telemetry"};}
 int archive_error=0x1105;bool archive_persisted(){return false;}int archive_storage_error(){return archive_error;}const char*archive_storage_stage(){return "write";}
+int archive_keeper_slot(){return 0;}const char*archive_keeper_state(){return "verified";}
 unsigned archive_snapshot(Point *p,unsigned count){if(!count)return 0;*p=Point{800,1210,24,1634,1600,1700000000,30,200,55,60,5};return 1;}
 }
 static std::map<std::string,std::vector<unsigned char>> saved,pending;
@@ -121,6 +123,10 @@ int main(){
  auto expanded=expand(compact_fault);
  assert(expanded.id==fault.id&&!strcmp(expanded.reason,"telemetry")&&expanded.sample.flags&128);
  assert(!strcmp(expanded.sample.telemetry_fault,"power_sample_stale")&&!strcmp(expanded.sample.archive_stage,"write"));
+ auto no_points=fault;strcpy(no_points.sample.archive_stage,"no_compatible_points");
+ const auto no_points_disk=compact(no_points,8,0);
+ assert(no_points_disk.archive_stage==10&&valid(no_points_disk));
+ assert(!strcmp(expand(no_points_disk).sample.archive_stage,"no_compatible_points"));
  assert(std::fabs(expanded.sample.ghs-fault.sample.ghs)<=.051f&&std::fabs(expanded.sample.errors-fault.sample.errors)<=.0051f);
  assert(std::fabs(expanded.sample.vin-fault.sample.vin)<=.00051f&&expanded.sample.hash_age==1000);
  auto incomplete=fault;incomplete.sample.watts=std::numeric_limits<float>::quiet_NaN();
@@ -225,6 +231,8 @@ int main(){
     assert document["system"]["firmwareVersion"] == "candidate-test"
     assert document["fastsearch"]["confirmedPoints"][0]["frequency"] == 800
     assert document["nvs"]["archiveError"] == 0x1105
+    assert document["nvs"]["archiveKeeperSlot"] == 0
+    assert document["nvs"]["archiveKeeperState"] == "verified"
     assert document["manifest"]["flashJournal"]["recordBytes"] == 128
     assert document["manifest"]["flashJournal"]["criticalCapacity"] == 1
     assert document["nvs"]["journalFlashFormat"] == "compact-v2"

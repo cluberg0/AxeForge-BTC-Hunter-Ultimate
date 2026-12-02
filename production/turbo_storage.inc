@@ -10,18 +10,22 @@ struct StoredArchive {
  uint32_t magic; uint16_t version,bytes; uint32_t sequence,hardware;
  float watts,amps; uint16_t maximum,cap; DiskPoint points[4]; uint32_t crc;
 };
-enum class StorageStage:unsigned { None,Open,Read,Integrity,Write,Commit,Readback,Deferred,Legacy,Cleanup };
+enum class StorageStage:unsigned { None,Open,Read,Integrity,Write,Commit,Readback,Deferred,Legacy,Cleanup,NoPoints };
 std::atomic<int> storage_error{0};
 std::atomic<StorageStage> storage_stage{StorageStage::None};
 std::atomic<uint32_t> storage_sequence{0},storage_free_entries{0},storage_revision{0};
 std::atomic<bool> storage_dirty{false},storage_fallback{false},storage_capacity{false};
-uint32_t storage_attempt_ms=0; bool storage_attempted=false; int storage_slot=-1;
+uint32_t storage_attempt_ms=0; bool storage_attempted=false;
+std::atomic<int> storage_slot{-1};
+std::atomic<const char*> storage_keeper{"none"};
+std::atomic<bool> storage_config_persisted{false};
 const char *storage_stage_name(){switch(storage_stage.load()){
  case StorageStage::Open:return "open";case StorageStage::Read:return "read";
  case StorageStage::Integrity:return "integrity";case StorageStage::Write:return "write";
  case StorageStage::Commit:return "commit";case StorageStage::Readback:return "readback";
  case StorageStage::Deferred:return "deferred";case StorageStage::Legacy:return "legacy_migration";
  case StorageStage::Cleanup:return "legacy_cleanup";
+ case StorageStage::NoPoints:return "no_compatible_points";
  default:return "ok";
 }}
 uint32_t archive_crc(const void *data,size_t size){
@@ -31,24 +35,34 @@ uint32_t archive_crc(const void *data,size_t size){
 }
 Point from_disk(const DiskPoint &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
 DiskPoint to_disk(const Point &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
-bool stored_valid(const StoredArchive &s){
+bool stored_integrity(const StoredArchive &s){
  if(!supported()||s.magic!=0x41544635u||s.version!=5||s.bytes!=sizeof(s)||s.hardware!=0x06011370u||
     !s.sequence||s.crc!=archive_crc(&s,offsetof(StoredArchive,crc))||
-    s.watts!=config.watts||s.amps!=config.amps||s.maximum!=config.maximum||s.cap!=config.cap)return false;
- for(const auto &p:s.points)if(p.mhz&&(!turbo_math::valid(from_disk(p))||p.mhz>s.maximum||p.cap>s.cap))return false;
- return true;
+    !turbo_math::psu_valid(s.watts,s.amps)||!turbo_math::max_valid(s.maximum,s.cap))return false;
+ bool nonempty=false;
+ for(const auto &p:s.points)if(p.mhz){
+  if(!turbo_math::valid(from_disk(p))||p.mhz>s.maximum||p.cap>s.cap)return false;
+  nonempty=true;
+ }
+ return nonempty;
+}
+bool stored_valid(const StoredArchive &s){
+ return stored_integrity(s)&&s.watts==config.watts&&s.amps==config.amps&&s.maximum==config.maximum&&s.cap==config.cap;
 }
 void storage_failure(StorageStage stage,esp_err_t e){
  storage_stage=stage;storage_error=int(e);storage_capacity=(e==0x1105||e==0x110d);persisted=false;
  ESP_LOGW("turbo","NVS %s failed: %s",storage_stage_name(),esp_err_to_name(e));
 }
+bool load_archive(nvs_handle_t h,bool restore_allowed=true);
 esp_err_t reclaim_legacy(nvs_handle_t h){
  // Never reclaim the migration source until a committed V5 copy has been
- // read back with the current hardware/configuration identity and sequence.
+ // read back with valid hardware/CRC/sequence. A previous PSU configuration
+ // remains a protected physical backup; it never grants restore eligibility.
  if(storage_slot<0)return ESP_OK;
  StoredArchive keeper{};size_t n=sizeof(keeper);
  const auto read=nvs_get_blob(h,storage_slot?"map_v5b":"map_v5a",&keeper,&n);
- if(read!=ESP_OK||n!=sizeof(keeper)||!stored_valid(keeper)||keeper.sequence!=storage_sequence.load())return ESP_OK;
+ if(read!=ESP_OK||n!=sizeof(keeper)||!stored_integrity(keeper)||keeper.sequence!=storage_sequence.load())return ESP_OK;
+ storage_keeper=stored_valid(keeper)?"current_config":"previous_config";
  bool nonempty=false;for(const auto &p:keeper.points)nonempty=nonempty||p.mhz;
  if(!nonempty)return ESP_OK;
  bool changed=false;
@@ -76,7 +90,6 @@ bool save(){
  StoredArchive next{};uint32_t revision=0;
  {Guard g;if(!g.ok)return false;
   next.magic=0x41544635u;next.version=5;next.bytes=sizeof(next);next.hardware=0x06011370u;
-  next.sequence=storage_sequence.load()+1;if(!next.sequence)next.sequence=1;
   next.watts=config.watts;next.amps=config.amps;next.maximum=config.maximum;next.cap=config.cap;
   for(const auto &pt:archive.points){
    if(!turbo_math::valid(pt)||pt.mhz>config.maximum||pt.cap>config.cap)continue;
@@ -87,11 +100,17 @@ bool save(){
   }
   revision=storage_revision.load();
  }
- next.crc=archive_crc(&next,offsetof(StoredArchive,crc));
  storage_attempted=true;storage_attempt_ms=now;
+ bool nonempty=false;for(const auto &p:next.points)nonempty=nonempty||p.mhz;
+ if(!nonempty){storage_failure(StorageStage::NoPoints,ESP_FAIL);return false;}
  nvs_stats_t stats{};if(nvs_get_stats(nullptr,&stats)==ESP_OK)storage_free_entries=uint32_t(stats.free_entries);
  nvs_handle_t h;esp_err_t e=nvs_open("af_turbo",NVS_READWRITE,&h);
  if(e!=ESP_OK){storage_failure(StorageStage::Open,e);return false;}
+ // A failed boot read/configuration must not hide a lone valid physical copy.
+ // Discover its slot/sequence without importing any points into the live map.
+ if(storage_slot<0&&!load_archive(h,false)){nvs_close(h);return false;}
+ next.sequence=storage_sequence.load()+1;if(!next.sequence)next.sequence=1;
+ next.crc=archive_crc(&next,offsetof(StoredArchive,crc));
  e=reclaim_legacy(h);
  if(e!=ESP_OK){nvs_close(h);storage_failure(StorageStage::Cleanup,e);return false;}
  const int slot=storage_slot==0?1:0;const char *key=slot?"map_v5b":"map_v5a";
@@ -104,7 +123,7 @@ bool save(){
  }
  nvs_close(h);
  if(e!=ESP_OK){storage_failure(failed,e);return false;}
- storage_slot=slot;storage_sequence=next.sequence;storage_error=ESP_OK;
+ storage_slot=slot;storage_sequence=next.sequence;storage_keeper="current_config";storage_error=ESP_OK;
  storage_stage=StorageStage::None;storage_capacity=false;storage_fallback=false;
  {Guard g;if(!g.ok)return false;const bool current=storage_revision.load()==revision;storage_dirty=!current;persisted=current;}
  return persisted.load();
@@ -112,25 +131,29 @@ bool save(){
 void retry_storage(){
  if(storage_dirty.load()&&(!storage_attempted||uint32_t(uint32_t(esp_timer_get_time()/1000)-storage_attempt_ms)>=60000))save();
 }
-void load_archive(nvs_handle_t h){
- StoredArchive selected{};bool good=false,seen=false,fault=false;int selected_slot=-1;
+bool load_archive(nvs_handle_t h,bool restore_allowed){
+ StoredArchive selected{},keeper{};bool good=false,seen=false,fault=false,have_keeper=false,read_failed=false;int selected_slot=-1,keeper_slot=-1;
  for(int slot=0;slot<2;slot++){
   StoredArchive record{};size_t n=sizeof(record);
   const auto e=nvs_get_blob(h,slot?"map_v5b":"map_v5a",&record,&n);
   if(e==ESP_ERR_NVS_NOT_FOUND)continue;
   seen=true;
-  if(e!=ESP_OK){storage_failure(StorageStage::Read,e);fault=true;continue;}
-  if(n!=sizeof(record)||!stored_valid(record)){storage_failure(StorageStage::Integrity,ESP_FAIL);fault=true;continue;}
+  if(e!=ESP_OK){storage_failure(StorageStage::Read,e);storage_keeper="unreadable";fault=true;read_failed=true;continue;}
+  if(n!=sizeof(record)||!stored_integrity(record)){storage_failure(StorageStage::Integrity,ESP_FAIL);storage_keeper="corrupt";fault=true;continue;}
+  if(!have_keeper||int32_t(record.sequence-keeper.sequence)>0){keeper=record;keeper_slot=slot;have_keeper=true;}
+  if(!restore_allowed)continue;
+  if(!stored_valid(record)){storage_failure(StorageStage::Integrity,ESP_FAIL);fault=true;continue;}
   if(!good||int32_t(record.sequence-selected.sequence)>0){selected=record;selected_slot=slot;good=true;}
  }
  if(good){
   for(unsigned i=0;i<4;i++)archive.points[i]=from_disk(selected.points[i]);
-  storage_slot=selected_slot;storage_sequence=selected.sequence;persisted=true;
-  storage_error=ESP_OK;storage_stage=StorageStage::None;storage_fallback=fault;return;
+  storage_slot=selected_slot;storage_sequence=selected.sequence;storage_keeper="current_config";persisted=true;
+  storage_error=ESP_OK;storage_stage=StorageStage::None;storage_fallback=fault;return true;
  }
+ if(have_keeper){storage_slot=keeper_slot;storage_sequence=keeper.sequence;storage_keeper="previous_config";storage_fallback=fault;}
  // Once a V5 archive exists, do not bypass a failed hardware/config binding
  // by silently importing an unbound legacy map.
- if(seen)return;
+ if(seen||!restore_allowed)return have_keeper||!read_failed;
  Archive legacy{};size_t n=sizeof(legacy);auto e=nvs_get_blob(h,"map",&legacy,&n);
  bool migrated=false;
  if(e==ESP_OK){
@@ -151,4 +174,5 @@ void load_archive(nvs_handle_t h){
   for(auto &p:archive.points)if(p.mhz>config.maximum||p.cap>config.cap)p=Point{};
   persisted=false;storage_stage=StorageStage::Legacy;storage_error=ESP_OK;
  }
+ return true;
 }

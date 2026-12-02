@@ -51,6 +51,14 @@
 
 [Исправленный prerelease](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/releases/tag/v1.4.10-PROD-fe7ec11) опубликован через [Actions46763188568](https://github.com/cluberg0/AxeForge-BTC-Hunter-Ultimate/actions/runs/46763188568). Все10assets проверены по сервернымSHA256 до публикации. Независимая загрузка публичныхBIN/manifest/SHA256SUMS после публикации подтвердила размер2029648 и тотжеSHA256. Новая прошивка ещё не проверена на устройстве; наблюдения12h23m относятся кстарой8f01d78.
 
+## Повторная физическая проверкаfe7ec11 — 2026-12-02
+
+Журнал5:2h7m46s работы, HOLD825MHz/1210mV около31m32s,1.636TH/s/24W,ASIC46C/VRM51.75C,1934accepted/2rejected/0missing/0failed,allocationFailures0,telemetryFaultnone. ТекущийNVS0x1105 остался: compactA128байт успешно записан примерно через час, следующий B — нет; поколения9/12. Старыеmap580/map_v4148 иV5a176 остались,629used/127free. Поэтому реальное устранениеNVS наfe7ec11 не подтверждено.
+
+Воспроизведён сброс archive/storage_slot при Configure с теми же параметрами; интерфейс выполняет Configure перед Start. Новое исправление сохраняет карту и физическую копию, отделяет CRC/целостность от совместимости текущего БП, повторно обнаруживает keeper после сбоя чтения, не записывает пустые карты и сообщает keeper-поля в JSON. ExactAPI вызов пользователя журнал не содержит; гипотеза сессии не выдаётся за записанный факт.
+
+Локальные actualproduction ASan/UBSan/Werror и строгая схемаTurbo GET прошли: Configure→Start, no-op безNVS/settings/latch reset, заполненная модельNVS с темиже580/148/176/128B, configchange/repair доconfigwrite, failedbootopen/read/retry, сохранностьA при записиB, neweremptyB не вытесняетнепустуюA, NoPoints+backoff. Journalformat128B неизменён, его sanitizer/CRC/RTC/stream tests PASS. Новый CI/BIN и реальная проверка полного цикла сохранения ожидаются; модель ёмкости не эмулирует физическое размещение страниц ESP-IDF.
+
 ## Результаты исходного кандидата8f01d78
 
 Локальная чистая интеграция прошла: весь native ASan/UBSan набор и строгие5 API-контракты, журнал и fault injection, Chromium/WebKit, Deslop Python/3 inlineJS, Cppcheck/Clang-Tidy host production-конфигураций. Логи зафиксированы в PROGRESS.md. Все исходные регрессионные сценарии сохранены; изменены ожидания там, где контракт теперь требует немедленного отсутствующего показания вместо старого значения и down-only safe rollback.

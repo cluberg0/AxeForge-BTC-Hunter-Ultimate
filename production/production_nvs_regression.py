@@ -24,7 +24,11 @@ static void reset(){''')
 s = s.replace('"map_v4"', 'durable_key()')
 once('assert(!turbo::persisted&&turbo::storage_error!=ESP_OK);\n saved[durable_key()]=durable;',
      'assert(turbo::persisted&&turbo::storage_fallback); // damaged newest slot fell back to the valid copy\n saved[durable_key()]=durable;')
-once('static unsigned nvs_writes=0;', 'static unsigned nvs_writes=0;static unsigned nvs_erases=0,nvs_entry_limit=0;static bool erase_fail=false;static int nvs_fault_error=ESP_FAIL;static bool torn_write=false;')
+once('static unsigned nvs_writes=0;', 'static unsigned nvs_writes=0,nvs_opens=0,nvs_commits=0;static unsigned nvs_erases=0,nvs_entry_limit=0;static bool erase_fail=false;static int nvs_fault_error=ESP_FAIL;static bool torn_write=false;')
+once('MinerState g_state{};static Settings cfg{};', 'MinerState g_state{};static Settings cfg{};static unsigned settings_saves=0;')
+once('void save(){}', 'void save(){++settings_saves;}')
+once('int nvs_open(const char*ns,int,nvs_handle_t*h){', 'int nvs_open(const char*ns,int,nvs_handle_t*h){++nvs_opens;')
+once('int nvs_commit(nvs_handle_t){', 'int nvs_commit(nvs_handle_t){++nvs_commits;')
 s = s.replace('if(write_fail)return ESP_FAIL;', 'if(write_fail)return nvs_fault_error;')
 s = s.replace('if(write_fail||commit_fail)return ESP_FAIL;', 'if(write_fail||commit_fail)return nvs_fault_error;')
 once('if(write_fail)return nvs_fault_error;', '''if(write_fail)return nvs_fault_error;
@@ -40,7 +44,7 @@ once('pending[k]={a,a+n};return ESP_OK;', 'pending[k]={a,a+n};if(torn_write&&!pe
 once('bench=write_fail=commit_fail=open_fail=read_fail=false;', 'bench=write_fail=commit_fail=open_fail=read_fail=torn_write=erase_fail=false;nvs_entry_limit=0;nvs_fault_error=ESP_FAIL;')
 anchor = ' // The API reports the complete attempt count'
 assert s.count(anchor) == 1
-s = s.replace(anchor, '''
+s = s.replace(anchor, r'''
  // V5 CRC rejects corruption outside the magic, and can retain the previous
  // valid slot after an interrupted write to its alternate. This executes the
  // same NVS loader and writer compiled for the device.
@@ -140,6 +144,133 @@ s = s.replace(anchor, '''
  assert(remember_verified(800,1170,1600,23.5f,55,60));
  assert(!turbo::persisted&&saved.count("map_v4")&&!saved.count("map_v5a"));
  turbo::finish();
+
+ // Reproduce the UI's configure -> enabled sequence with the physical layout
+ // observed on Gamma: legacy 580/148-byte maps, one 176-byte V5 keeper and a
+ // 128-byte journal record contributing to global NVS capacity. An unchanged
+ // configuration must not discard RAM restore eligibility or the physical
+ // keeper, including when flash would currently reject every write.
+ reset();saved.clear();turbo::start();reset();begin();turbo::archive=turbo::Archive{};
+ assert(sizeof(turbo::Archive)==580&&sizeof(turbo::CompactArchive)==148&&sizeof(turbo::StoredArchive)==176);
+ assert(remember_verified(825,1210,1660,24.7f,51,59));turbo::finish();
+ const auto ui_keeper_key=std::string(durable_key());const auto ui_keeper=saved.at(ui_keeper_key);
+ const int ui_keeper_slot=turbo::archive_keeper_slot();const auto ui_generation=turbo::storage_sequence.load();
+ const auto ui_config=turbo::config;
+ const auto *ui_config_bytes=reinterpret_cast<const unsigned char*>(&ui_config);
+ saved["config"]={ui_config_bytes,ui_config_bytes+sizeof(ui_config)};
+ turbo::start();assert(turbo::storage_config_persisted&&turbo::archive.points[0].mhz==825);
+ turbo::Archive ui_legacy{};ui_legacy.points[0]=turbo::archive.points[0];
+ turbo::CompactArchive ui_v4{};ui_v4.points[0]=ui_legacy.points[0];
+ const auto *ui_legacy_bytes=reinterpret_cast<const unsigned char*>(&ui_legacy);
+ const auto *ui_v4_bytes=reinterpret_cast<const unsigned char*>(&ui_v4);
+ saved["map"]={ui_legacy_bytes,ui_legacy_bytes+sizeof(ui_legacy)};
+ saved["map_v4"]={ui_v4_bytes,ui_v4_bytes+sizeof(ui_v4)};
+ saved["critical2_a"]=std::vector<unsigned char>(128,0x5a);
+ saved["wallet_fixture"]={9,8,7,6};
+ const auto ui_journal=saved.at("critical2_a"),ui_wallet=saved.at("wallet_fixture");
+ assert(command("{\"enabled\":false}")==0);
+ const auto ui_prior_reason=turbo::reason();const bool ui_prior_cancelled=turbo::cancelled();
+ const auto ui_prior_stage=turbo::storage_stage.load();const int ui_prior_error=turbo::storage_error.load();
+ const unsigned ui_writes=nvs_writes,ui_opens=nvs_opens,ui_commits=nvs_commits,ui_settings_saves=settings_saves;
+ const auto ui_prior_cap=cfg.power_cap_w;const bool ui_prior_auto=cfg.autotune;
+ open_fail=write_fail=commit_fail=true;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":30,\"psuAmps\":6,\"maxFreq\":1000,\"powerLimit\":30}")==0);
+ assert(nvs_writes==ui_writes&&nvs_opens==ui_opens&&nvs_commits==ui_commits&&settings_saves==ui_settings_saves);
+ assert(turbo::archive.points[0].mhz==825&&turbo::persisted&&turbo::archive_keeper_slot()==ui_keeper_slot&&turbo::storage_sequence==ui_generation);
+ assert(turbo::reason()==ui_prior_reason&&turbo::cancelled()==ui_prior_cancelled&&cfg.power_cap_w==ui_prior_cap&&cfg.autotune==ui_prior_auto);
+ assert(turbo::storage_stage==ui_prior_stage&&turbo::storage_error==ui_prior_error&&saved.at(ui_keeper_key)==ui_keeper);
+ open_fail=write_fail=commit_fail=false;
+ assert(command(arm)==0);{turbo::Point a;assert(turbo::begin(a));assert(turbo::restoring()&&turbo::start_point().mhz==825);}
+ unsigned ui_capacity=0;for(const auto &v:saved)ui_capacity+=2+unsigned((v.second.size()+31)/32);
+ nvs_entry_limit=ui_capacity;const unsigned ui_erased=nvs_erases;
+ assert(remember_verified(825,1210,1660,24.7f,51,59));
+ assert(turbo::persisted&&nvs_erases==ui_erased+2&&saved.count("map_v5b"));
+ assert(!saved.count("map")&&!saved.count("map_v4"));
+ assert(saved.at(ui_keeper_key)==ui_keeper&&saved.at("critical2_a")==ui_journal&&saved.at("wallet_fixture")==ui_wallet);
+ turbo::finish();
+
+ // A real configuration change invalidates RAM restore eligibility, but it
+ // must retain a physical keeper and choose its alternate for a future map.
+ const auto changed_keeper_key=std::string(durable_key());const auto changed_keeper=saved.at(changed_keeper_key);
+ const int changed_slot=turbo::archive_keeper_slot();const auto changed_generation=turbo::storage_sequence.load();
+ saved["map"]={ui_legacy_bytes,ui_legacy_bytes+sizeof(ui_legacy)};
+ saved["map_v4"]={ui_v4_bytes,ui_v4_bytes+sizeof(ui_v4)};
+ unsigned change_capacity=0;for(const auto &v:saved)change_capacity+=2+unsigned((v.second.size()+31)/32);
+ nvs_entry_limit=change_capacity;const unsigned change_erases=nvs_erases;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":40,\"psuAmps\":8,\"maxFreq\":1000,\"powerLimit\":30}")==0);
+ assert(nvs_erases==change_erases+2&&!saved.count("map")&&!saved.count("map_v4"));
+ assert(saved.at("critical2_a")==ui_journal&&saved.at("wallet_fixture")==ui_wallet);
+ assert(!turbo::persisted&&turbo::archive.points[0].mhz==0&&turbo::archive_keeper_slot()==changed_slot&&turbo::storage_sequence==changed_generation);
+ assert(!strcmp(turbo::archive_keeper_state(),"previous_config")&&saved.at(changed_keeper_key)==changed_keeper);
+ turbo::finish();turbo::start();
+ assert(!turbo::persisted&&turbo::archive.points[0].mhz==0); // never restore an old PSU identity after reboot
+ assert(turbo::archive_keeper_slot()==changed_slot&&!strcmp(turbo::archive_keeper_state(),"previous_config"));
+ assert(saved.at(changed_keeper_key)==changed_keeper);
+
+ // Direct runtime cap changes can leave no points eligible for the stored
+ // identity. Never replace a valid backup with a falsely 'persisted' empty map.
+ reset();cfg.power_cap_w=30;assert(turbo::request_search());{turbo::Point a;assert(turbo::begin(a));}
+ turbo::archive=turbo::Archive{};turbo::config.cap=18;
+ const unsigned empty_writes=nvs_writes,empty_erases=nvs_erases;
+ assert(remember_verified(800,1170,1600,23.5f,55,60));
+ assert(!turbo::persisted&&turbo::storage_stage==turbo::StorageStage::NoPoints);
+ assert(nvs_writes==empty_writes&&nvs_erases==empty_erases&&saved.at(changed_keeper_key)==changed_keeper);
+ turbo::finish();saved.clear();turbo::start();
+
+ // A lone valid A remains the keeper even when a corrupt config prevents
+ // RAM restoration. Repairing the same default config must commit that key,
+ // retain A, and write the newly verified map only into alternate B.
+ reset();assert(!turbo::storage_config_persisted);
+ const unsigned bootstrap_writes=nvs_writes;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":30,\"psuAmps\":6,\"maxFreq\":1000,\"powerLimit\":30}")==0);
+ assert(turbo::storage_config_persisted&&nvs_writes==bootstrap_writes+1&&saved.count("config"));
+ begin();assert(remember_verified(825,1210,1660,24.7f,51,59));turbo::finish();
+ const auto lone_a=saved.at("map_v5a"),good_config=saved.at("config");
+ assert(!saved.count("map_v5b"));
+ saved.at("config")[0]^=1;turbo::start();
+ assert(!cfg.overclock&&!turbo::storage_config_persisted&&!turbo::persisted&&turbo::archive.points[0].mhz==0);
+ assert(turbo::archive_keeper_slot()==0&&saved.at("map_v5a")==lone_a);
+ reset();const unsigned repair_writes=nvs_writes;
+ saved["map"]={ui_legacy_bytes,ui_legacy_bytes+sizeof(ui_legacy)};
+ saved["map_v4"]={ui_v4_bytes,ui_v4_bytes+sizeof(ui_v4)};
+ saved["critical2_a"]=ui_journal;saved["wallet_fixture"]=ui_wallet;
+ unsigned repair_capacity=0;for(const auto &v:saved)repair_capacity+=2+unsigned((v.second.size()+31)/32);
+ nvs_entry_limit=repair_capacity;const unsigned repair_erases=nvs_erases;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":30,\"psuAmps\":6,\"maxFreq\":1000,\"powerLimit\":30}")==0);
+ assert(turbo::storage_config_persisted&&nvs_writes==repair_writes+1&&saved.at("config")==good_config);
+ assert(nvs_erases==repair_erases+2&&!saved.count("map")&&!saved.count("map_v4"));
+ assert(saved.at("critical2_a")==ui_journal&&saved.at("wallet_fixture")==ui_wallet);
+ assert(turbo::archive.points[0].mhz==0&&turbo::archive_keeper_slot()==0&&saved.at("map_v5a")==lone_a);
+ begin();assert(remember_verified(825,1210,1660,24.7f,51,59));
+ assert(turbo::persisted&&turbo::archive_keeper_slot()==1&&saved.count("map_v5b")&&saved.at("map_v5a")==lone_a);
+ turbo::finish();
+
+ // A boot-time open failure cannot hide A from the recovered writer. The
+ // keeper-only rescan in save must retain the fresh RAM measurement, choose B
+ // and recompute its sequence after discovering the previous durable keeper.
+ saved.clear();saved["map_v5a"]=lone_a;saved["config"]=good_config;
+ open_fail=true;turbo::start();assert(!cfg.overclock&&turbo::archive_keeper_slot()<0&&!turbo::storage_config_persisted);
+ open_fail=false;reset();
+ read_fail=true;const unsigned unreadable_writes=nvs_writes,unreadable_erases=nvs_erases;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":30,\"psuAmps\":6,\"maxFreq\":1000,\"powerLimit\":30}")==500);
+ assert(nvs_writes==unreadable_writes&&nvs_erases==unreadable_erases&&saved.at("map_v5a")==lone_a);
+ read_fail=false;
+ assert(command("{\"action\":\"configure\",\"psuWatts\":30,\"psuAmps\":6,\"maxFreq\":1000,\"powerLimit\":30}")==0);
+ begin();assert(remember_verified(825,1210,1660,24.7f,51,59));
+ assert(turbo::persisted&&turbo::archive_keeper_slot()==1&&saved.at("map_v5a")==lone_a&&saved.count("map_v5b"));
+ turbo::finish();
+
+ // A CRC-correct but empty newer B is not a valid keeper and must never
+ // replace the nonempty A as the startup map or the writer's rollback copy.
+ saved.clear();saved["map_v5a"]=lone_a;saved["config"]=good_config;
+ turbo::StoredArchive empty_newer{};memcpy(&empty_newer,lone_a.data(),sizeof(empty_newer));
+ for(auto &point:empty_newer.points)point=turbo::DiskPoint{};
+ ++empty_newer.sequence;empty_newer.crc=turbo::archive_crc(&empty_newer,offsetof(turbo::StoredArchive,crc));
+ const auto *empty_record=reinterpret_cast<const unsigned char*>(&empty_newer);
+ saved["map_v5b"]={empty_record,empty_record+sizeof(empty_newer)};
+ turbo::start();assert(turbo::persisted&&turbo::archive_keeper_slot()==0&&turbo::archive.points[0].mhz==825);
+ assert(saved.at("map_v5a")==lone_a&&turbo::storage_sequence.load()+1==empty_newer.sequence);
+ turbo::finish();saved.clear();turbo::start();
 
 ''' + anchor, 1)
 p.write_text(s)
