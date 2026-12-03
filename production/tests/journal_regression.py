@@ -10,12 +10,19 @@ import tempfile
 project = Path(sys.argv[1] if len(sys.argv) > 1 else "project").resolve()
 with tempfile.TemporaryDirectory(prefix="axeforge-journal-") as tmp:
     root = Path(tmp)
+    # Include the actual production API declaration. Installed test copies use
+    # the prepared header; direct developer runs can use its source payload.
+    counters_header = project / "upstream/main/mining/operating_counters.h"
+    if not counters_header.exists():
+        counters_header = Path(__file__).resolve().parents[1] / "operating_counters.h"
+    assert counters_header.is_file(), "Production operating_counters.h is required"
     stubs = {
         "core/state.h": f'#include "{project}/upstream/main/core/state.h"\n',
         "core/board_config.h": "#pragma once\n#define AF_NUM_ASICS 1\n",
         "core/hunter.h": "#pragma once\n#include <cstdint>\nnamespace hunter{struct WorkSnapshot{uint32_t missing=0,failed=0;};WorkSnapshot work_snapshot(int);}\n",
         "core/settings.h": "#pragma once\n#include <cstdint>\nstruct Settings{uint16_t freq_mhz=525;};namespace settings{Settings&get();}\n",
         "core/turbo.h": f'#include "{project}/upstream/main/core/turbo.h"\nnamespace turbo{{int archive_keeper_slot();const char *archive_keeper_state();}}\n',
+        "mining/operating_counters.h": f'#include "{counters_header}"\n',
         "asic/bm13xx.h": "#pragma once\nnamespace asic{float frequency();bool pll_supported(float,float&);}\n",
         "net/wifi.h": "#pragma once\nnamespace wifi{bool connected();}\n",
         "stratum/pools.h": "#pragma once\n#include <cstdint>\nnamespace pools{uint32_t session_id(int);}\n",
@@ -59,6 +66,7 @@ namespace asic{float frequency(){return float(g_state.freq_mhz);}bool pll_suppor
 namespace pools{uint32_t session_id(int i){return unsigned(i+10);}}
 namespace wifi{bool connected(){return true;}}
 namespace hunter{WorkSnapshot work_snapshot(int i){return {unsigned(i+3),unsigned(i+7)};}}
+namespace miner{ErrorSnapshot counters{};ErrorSnapshot error_snapshot(){return counters;}}
 namespace turbo {
 bool active(){return true;}bool pending(){return false;}Reason reason(){return Reason::Telemetry;}uint16_t max_frequency(){return 1000;}float power_budget(){return 25.5;}
 RecoverySnapshot recovery_snapshot(){return {RecoveryState::WaitTelemetry,3,120000,"power_sample_stale","telemetry"};}
@@ -105,6 +113,10 @@ int main(){
  g_state.iin=4.96f;g_state.iout=19;g_state.chip_temp_max=56;g_state.vr_temp=63;
  g_state.hashrate_ghs=1675.123f;g_state.error_pct=.12345f;
  g_state.telemetry_ms=30000;g_state.hash_counter_ms=29000;g_state.power_sample_ms=28000;
+ miner::counters.mode_generation=7;miner::counters.sample_generation=6;
+ miner::counters.changed_ms=29000;miner::counters.sample_ms=28000;
+ miner::counters.error_pct=4.5999f;miner::counters.actual_mhz=687.5f;
+ miner::counters.core_mv=1150;miner::counters.valid=true;miner::counters.point_known=true;
  journal::start();
  const auto storage_edge=journal::events.next;
  for(unsigned i=0;i<1000;++i)journal::observe_storage();
@@ -127,6 +139,13 @@ int main(){
  const auto no_points_disk=compact(no_points,8,0);
  assert(no_points_disk.archive_stage==10&&valid(no_points_disk));
  assert(!strcmp(expand(no_points_disk).sample.archive_stage,"no_compatible_points"));
+ const char *counter_details[]={"counter_mode_transition","error_counter_missing","error_counter_previous_point","error_counter_stale","error_counter_identity"};
+ for(unsigned i=0;i<5;i++){
+  auto counter_fault=fault;strcpy(counter_fault.sample.telemetry_fault,counter_details[i]);
+  const auto counter_disk=compact(counter_fault,10+i,0);
+  assert(counter_disk.telemetry_detail==28+i&&valid(counter_disk));
+  assert(!strcmp(expand(counter_disk).sample.telemetry_fault,counter_details[i]));
+ }
  assert(std::fabs(expanded.sample.ghs-fault.sample.ghs)<=.051f&&std::fabs(expanded.sample.errors-fault.sample.errors)<=.0051f);
  assert(std::fabs(expanded.sample.vin-fault.sample.vin)<=.00051f&&expanded.sample.hash_age==1000);
  auto incomplete=fault;incomplete.sample.watts=std::numeric_limits<float>::quiet_NaN();
@@ -186,9 +205,17 @@ int main(){
  // Full-capacity export, including NaN/Inf, has valid JSON and bounded chunks.
  for(unsigned i=0;i<4096;++i){g_state.pin=i%2?std::numeric_limits<float>::quiet_NaN():std::numeric_limits<float>::infinity();journal::record(journal::Code::Transition,journal::Level::Info,i,i+1,"search");}
  for(unsigned i=0;i<4096;++i)journal::telemetry.push(journal::sample());
+ miner::counters.mode_generation=9;miner::counters.sample_generation=9;
+ miner::counters.changed_ms=uint32_t(clock_us/1000)-2000;
+ miner::counters.sample_ms=uint32_t(clock_us/1000)-1000;
+ miner::counters.error_pct=std::numeric_limits<float>::quiet_NaN();
  httpd_req_t request{};assert(journal::download(&request)==ESP_OK&&max_chunk==1024);
  assert(output.find("\"watts\":null")!=std::string::npos&&output.find("SSID")==std::string::npos);
- std::cout<<"{\"compactExport\":"<<compact_export<<",\"fullExport\":"<<output<<"}";
+ const std::string full_export=output;output.clear();
+ miner::counters.sample_ms=0;miner::counters.valid=false;miner::counters.transitioning=true;miner::counters.point_known=false;
+ miner::counters.error_pct=1.5f;miner::counters.actual_mhz=std::numeric_limits<float>::infinity();
+ assert(journal::download(&request)==ESP_OK);
+ std::cout<<"{\"compactExport\":"<<compact_export<<",\"fullExport\":"<<full_export<<",\"missingCountersExport\":"<<output<<"}";
  output.clear();chunks=0;fail_send=true;assert(journal::download(&request)==ESP_FAIL&&chunks==1);
  return 0;
 }
@@ -223,12 +250,32 @@ int main(){
     assert compact_sample["heap"] is None and compact_sample["fanRpm"] is None
     assert compact_sample["telemetryFault"] == "power_sample_stale"
     assert compact_sample["archiveStage"] == "write"
+    raw_counters = compact_document["system"]["asicCounters"]
+    assert raw_counters["pointGeneration"] == 7 and raw_counters["sampleGeneration"] == 6
+    assert raw_counters["sampleValid"] is True  # raw validity must not hide a prior-point sample
+    assert abs(raw_counters["errorPct"] - 4.5999) < 0.0001
     assert compact_sample["actualMHz"] == 838
     assert abs(compact_sample["watts"] - 25.3) < 0.001
     document = exports["fullExport"]
     assert len(document["events"]) == 64
     assert len(document["telemetry"]) == 128
     assert document["system"]["firmwareVersion"] == "candidate-test"
+    assert "current system snapshot" in document["manifest"]["asicCountersScope"]
+    assert document["manifest"]["recoveryStates"][5] == "hold"
+    assert document["manifest"]["recoveryStates"][9] == "recovery"
+    assert document["manifest"]["tunerPhases"][4] == "locked"
+    counters = document["system"]["asicCounters"]
+    assert counters["pointGeneration"] == counters["sampleGeneration"] == 9
+    assert counters["sampleAgeMs"] == 1000 and counters["sampleValid"] is True
+    assert counters["pointChangedMs"] + 1000 == counters["sampleMs"]
+    assert counters["actualMHz"] == 687.5 and counters["coreMv"] == 1150
+    assert counters["errorPct"] is None  # NaN must still be valid JSON
+    missing_counters = exports["missingCountersExport"]["system"]["asicCounters"]
+    assert missing_counters["sampleMs"] == 0 and missing_counters["sampleAgeMs"] is None
+    assert missing_counters["sampleValid"] is False and missing_counters["transitioning"] is True
+    assert missing_counters["pointKnown"] is False and missing_counters["errorPct"] is None
+    assert missing_counters["actualMHz"] is None
+    assert all("asicCounters" not in event["telemetry"] for event in document["events"])
     assert document["fastsearch"]["confirmedPoints"][0]["frequency"] == 800
     assert document["nvs"]["archiveError"] == 0x1105
     assert document["nvs"]["archiveKeeperSlot"] == 0

@@ -95,7 +95,8 @@ inline const char *telemetry_detail_text(unsigned code) {
         "vrm_temperature_nonfinite", "asic_temperature_range", "vrm_temperature_range", "power_nonfinite", "power_range",
         "input_current_nonfinite", "input_current_range", "output_current_nonfinite", "output_current_range", "input_voltage_nonfinite",
         "output_voltage_nonfinite", "power_sample_missing", "power_sample_stale", "psu_not_verified", "asic_errors_nonfinite",
-        "asic_errors_range", "window_metrics_invalid", "verified_point_invalid"};
+        "asic_errors_range", "window_metrics_invalid", "verified_point_invalid",
+        "counter_mode_transition", "error_counter_missing", "error_counter_previous_point", "error_counter_stale", "error_counter_identity"};
     return code < sizeof(names) / sizeof(names[0]) ? names[code] : nullptr;
 }
 inline const char *archive_stage_text(unsigned code) {

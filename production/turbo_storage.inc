@@ -19,6 +19,10 @@ uint32_t storage_attempt_ms=0; bool storage_attempted=false;
 std::atomic<int> storage_slot{-1};
 std::atomic<const char*> storage_keeper{"none"};
 std::atomic<bool> storage_config_persisted{false};
+// Set only after remember() has accepted a complete validated measurement.
+// Short probes never enter this key or the durable archive selection.
+std::atomic<uint32_t> storage_recent_key{0};
+std::atomic<unsigned> storage_recent_cap{0};
 const char *storage_stage_name(){switch(storage_stage.load()){
  case StorageStage::Open:return "open";case StorageStage::Read:return "read";
  case StorageStage::Integrity:return "integrity";case StorageStage::Write:return "write";
@@ -35,6 +39,61 @@ uint32_t archive_crc(const void *data,size_t size){
 }
 Point from_disk(const DiskPoint &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
 DiskPoint to_disk(const Point &p){return {p.mhz,p.mv,p.watts,p.ghs,p.useful_ghs,p.time,p.cap,p.replies,p.max_asic,p.max_vr,p.min_vin};}
+uint32_t point_key(const Point &p){return (uint32_t(p.mhz)<<16)|p.mv;}
+bool archive_eligible(const Point &p){return turbo_math::valid(p)&&p.mhz<=config.maximum&&p.cap<=config.cap;}
+bool archive_ranked_before(const Point &a,const Point &b){
+ if(a.ghs!=b.ghs)return a.ghs>b.ghs;
+ if(a.time!=b.time)return a.time>b.time;
+ if(a.watts!=b.watts)return a.watts<b.watts;
+ if(a.mhz!=b.mhz)return a.mhz<b.mhz;
+ if(a.mv!=b.mv)return a.mv<b.mv;
+ return a.cap<b.cap;
+}
+// Caller owns Guard. Preserve the most recently fully validated eligible pair,
+// then the three strongest other frequency/voltage pairs. Both persistence and
+// diagnostics use this bounded selector; no historical best-score UI is changed.
+unsigned select_archive_points(Point (&out)[4]){
+ for(auto &p:out)p=Point{};
+ const auto now=time(nullptr);
+ const bool valid_now=now>=1577836800&&now<4102444800LL;
+ const Point *recent=nullptr;
+ const auto key=storage_recent_key.load();const auto cap=storage_recent_cap.load();
+ if(valid_now&&key)for(const auto &p:archive.points){
+  if(archive_eligible(p)&&point_key(p)==key&&p.cap==cap&&p.time<=uint32_t(now)&&
+     (!recent||p.time>recent->time))recent=&p;
+ }
+ // A newer verified RAM point filtered by the current configuration (or a
+ // clock correction) cannot be silently omitted while claiming persisted.
+ // Keep the previous physical slot and let save report NoPoints instead.
+ if(key&&!recent)return 0;
+ // Old V5 records were sorted by GH/s, so import their newest nonfuture UTC
+ // rather than treating the old first/highest record as the last held point.
+ // Equal timestamps preserve archive order, including the new recent-first slot.
+ if(valid_now&&!recent)for(const auto &p:archive.points){
+  if(archive_eligible(p)&&p.time<=uint32_t(now)&&(!recent||p.time>recent->time))recent=&p;
+ }
+ unsigned count=0;if(recent)out[count++]=*recent;
+ while(count<4){
+  const Point *best=nullptr;
+  for(const auto &p:archive.points){
+   if(!archive_eligible(p))continue;
+   bool duplicate=false;for(unsigned i=0;i<count;i++)if(point_key(p)==point_key(out[i]))duplicate=true;
+   if(!duplicate&&(!best||archive_ranked_before(p,*best)))best=&p;
+  }
+  if(!best)break;
+  out[count++]=*best;
+ }
+ return count;
+}
+// Only called after a configuration-compatible V5 map was actually imported.
+// Keeper-only scans must leave a freshly validated RAM point and its key intact.
+void restore_recent_point(){
+ storage_recent_key=0;storage_recent_cap=0;
+ const auto now=time(nullptr);if(now<1577836800||now>=4102444800LL)return;
+ const Point *recent=nullptr;
+ for(const auto &p:archive.points)if(archive_eligible(p)&&p.time<=uint32_t(now)&&(!recent||p.time>recent->time))recent=&p;
+ if(recent){storage_recent_key=point_key(*recent);storage_recent_cap=recent->cap;}
+}
 bool stored_integrity(const StoredArchive &s){
  if(!supported()||s.magic!=0x41544635u||s.version!=5||s.bytes!=sizeof(s)||s.hardware!=0x06011370u||
     !s.sequence||s.crc!=archive_crc(&s,offsetof(StoredArchive,crc))||
@@ -91,13 +150,8 @@ bool save(){
  {Guard g;if(!g.ok)return false;
   next.magic=0x41544635u;next.version=5;next.bytes=sizeof(next);next.hardware=0x06011370u;
   next.watts=config.watts;next.amps=config.amps;next.maximum=config.maximum;next.cap=config.cap;
-  for(const auto &pt:archive.points){
-   if(!turbo_math::valid(pt)||pt.mhz>config.maximum||pt.cap>config.cap)continue;
-   for(unsigned j=0;j<4;j++)if(pt.ghs>next.points[j].ghs){
-    for(unsigned k=3;k>j;k--)next.points[k]=next.points[k-1];
-    next.points[j]=to_disk(pt);break;
-   }
-  }
+  Point selected[4]{};const unsigned count=select_archive_points(selected);
+  for(unsigned i=0;i<count;i++)next.points[i]=to_disk(selected[i]);
   revision=storage_revision.load();
  }
  storage_attempted=true;storage_attempt_ms=now;
@@ -147,6 +201,7 @@ bool load_archive(nvs_handle_t h,bool restore_allowed){
  }
  if(good){
   for(unsigned i=0;i<4;i++)archive.points[i]=from_disk(selected.points[i]);
+  restore_recent_point();
   storage_slot=selected_slot;storage_sequence=selected.sequence;storage_keeper="current_config";persisted=true;
   storage_error=ESP_OK;storage_stage=StorageStage::None;storage_fallback=fault;return true;
  }

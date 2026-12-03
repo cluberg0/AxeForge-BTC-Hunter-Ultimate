@@ -4,6 +4,7 @@
 #include "core/settings.h"
 #include "core/hunter.h"
 #include "core/turbo.h"
+#include "mining/operating_counters.h"
 #include "asic/bm13xx.h"
 #include "stratum/pools.h"
 #include "net/wifi.h"
@@ -131,6 +132,18 @@ void write_event(Stream &o, const Event &e) {
     o.format("{\"id\":\"%08lx-%08lx\",\"bootId\":%lu,\"level\":\"%s\",\"module\":\"firmware\",\"code\":\"%s\"", (unsigned long)(e.id >> 32), (unsigned long)uint32_t(e.id), (unsigned long)e.boot_id, level_text(e.level), code_text(e.code));
     o.format(",\"previousState\":%u,\"newState\":%u,\"reason\":\"%s\",\"telemetry\":", e.before, e.after, e.reason);
     write_sample(o, e.sample); o.text("}");
+}
+void write_current_counters(Stream &o) {
+    // This is the driver's current snapshot, not historical Event telemetry.
+    // Report raw validity, generation and age; policy/freshness belongs to the
+    // tuner, so a valid driver sample is never labelled healthy here.
+    const auto c = miner::error_snapshot(); const uint32_t now = now_ms();
+    o.format("{\"pointGeneration\":%lu,\"sampleGeneration\":%lu,\"pointChangedMs\":%lu,\"sampleMs\":%lu,\"sampleAgeMs\":", (unsigned long)c.mode_generation, (unsigned long)c.sample_generation, (unsigned long)c.changed_ms, (unsigned long)c.sample_ms);
+    if (c.sample_ms) o.format("%lu", (unsigned long)(now - c.sample_ms)); else o.text("null");
+    o.format(",\"sampleValid\":%s,\"transitioning\":%s,\"pointKnown\":%s,\"coreMv\":%u", c.valid ? "true" : "false", c.transitioning ? "true" : "false", c.point_known ? "true" : "false", unsigned(c.core_mv));
+    o.number("actualMHz", c.actual_mhz);
+    if (c.valid) o.number("errorPct", c.error_pct); else o.text(",\"errorPct\":null");
+    o.text("}");
 }
 void write_known_blob_sizes(Stream &o) {
     // Explicit allowlist of our diagnostic/map blobs. Never enumerate general
@@ -305,6 +318,9 @@ esp_err_t download(httpd_req_t *req) {
     end_sample = telemetry.next; first_sample = end_sample - uint32_t(telemetry.count);
     portEXIT_CRITICAL(&mux);
     o.text("{\"manifest\":{\"schema\":1,\"format\":\"bounded-json\",\"redacted\":true,\"eventCapacity\":64,\"telemetryCapacity\":128,\"criticalCapacity\":4,\"flashIntervalSeconds\":3600,\"samplingSeconds\":30,\"concurrentOverwritePossible\":true,");
+    o.text("\"asicCountersScope\":\"current system snapshot only; sampleValid is raw driver validity, not tuner freshness or health\",");
+    o.text("\"recoveryStates\":[\"boot\",\"preflight\",\"restore\",\"search\",\"verify\",\"hold\",\"degraded\",\"wait_network\",\"wait_telemetry\",\"recovery\",\"backoff\",\"safe_mode\",\"fatal_lockout\",\"user_stop\"],");
+    o.text("\"tunerPhases\":[\"off\",\"warmup\",\"measuring\",\"stepup\",\"locked\",\"backoff\"],");
     o.text("\"flashJournal\":{\"format\":\"compact-v2\",\"recordBytes\":128,\"criticalCapacity\":1,\"slots\":2,\"rtcFullCriticalCapacity\":4,");
     o.text("\"limitation\":\"Flash retains the last checkpointed critical event; events since the hourly checkpoint can be lost on total power loss. RTC retains four full critical events across supported resets. Compact events omit heap/task/fan/retry/lastFault fields (null); unknown detail codes are null.\",");
     o.text("\"quantization\":{\"frequencyMHz\":0.125,\"coreMv\":1,\"hashrateGHs\":0.1,\"hardwareErrorPct\":0.01,\"temperatureC\":0.01,\"watts\":0.01,\"volts\":0.001,\"amps\":0.001,\"ageMs\":1,\"ageSaturationMs\":65534,\"missingOrOutOfRange\":null}}},\"events\":[");
@@ -322,7 +338,8 @@ esp_err_t download(httpd_req_t *req) {
     const auto *app = esp_app_get_description();
     o.format("\"firmwareVersion\":\"%s\",\"buildDate\":\"%s\",\"buildTime\":\"%s\",\"idfVersion\":\"%s\",\"elfSha256\":\"", app->version, app->date, app->time, app->idf_ver);
     for (unsigned i = 0; i < 32; ++i) o.format("%02x", unsigned(app->app_elf_sha256[i]));
-    o.text("\",\"sample\":"); write_sample(o, sample()); o.text("},\"fastsearch\":{");
+    o.text("\",\"sample\":"); write_sample(o, sample());
+    o.text(",\"asicCounters\":"); write_current_counters(o); o.text("},\"fastsearch\":{");
     o.format("\"active\":%s,\"pending\":%s,\"reasonCode\":%u,\"maximumMHz\":%u", turbo::active() ? "true" : "false", turbo::pending() ? "true" : "false", unsigned(turbo::reason()), turbo::max_frequency());
     o.number("effectivePowerW", turbo::power_budget());
     o.text(",\"confirmedPoints\":["); turbo::Point points[4]{}; const auto count = turbo::archive_snapshot(points, 4);

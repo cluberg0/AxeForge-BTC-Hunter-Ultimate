@@ -211,9 +211,13 @@ s = s.replace(anchor, r'''
  // identity. Never replace a valid backup with a falsely 'persisted' empty map.
  reset();cfg.power_cap_w=30;assert(turbo::request_search());{turbo::Point a;assert(turbo::begin(a));}
  turbo::archive=turbo::Archive{};turbo::config.cap=18;
+ turbo::archive.points[0]={600,1150,17.5f,1200,1100,uint32_t(time(nullptr)),18,100,55,60,5.1f};
  const unsigned empty_writes=nvs_writes,empty_erases=nvs_erases;
  assert(remember_verified(800,1170,1600,23.5f,55,60));
  assert(!turbo::persisted&&turbo::storage_stage==turbo::StorageStage::NoPoints);
+ // Even this older eligible point must not hide omission of the newly
+ // verified point whose cap no longer matches the stored configuration.
+ assert(turbo::archive_eligible(turbo::archive.points[0]));
  assert(nvs_writes==empty_writes&&nvs_erases==empty_erases&&saved.at(changed_keeper_key)==changed_keeper);
  turbo::finish();saved.clear();turbo::start();
 
@@ -272,8 +276,76 @@ s = s.replace(anchor, r'''
  assert(saved.at("map_v5a")==lone_a&&turbo::storage_sequence.load()+1==empty_newer.sequence);
  turbo::finish();saved.clear();turbo::start();
 
+ // The most recent fully verified HOLD must survive four stronger historic
+ // points. Previously a 688/1150 recovery was absent from both exported and
+ // persisted top-four maps, despite persisted=true. Keep that point first and
+ // use the remaining slots for the three strongest other frequency/mV pairs.
+ reset();saved.clear();turbo::start();reset();begin();turbo::archive=turbo::Archive{};
+ const uint32_t historical_time=uint32_t(time(nullptr))-90000;
+ turbo::archive.points[0]={838,1230,24.3f,1671,1630,historical_time,30,100,55,60,5.1f};
+ turbo::archive.points[1]={838,1210,25.2f,1670,1620,historical_time,30,100,55,60,5.1f};
+ turbo::archive.points[2]={825,1210,24.3f,1647,1500,historical_time,30,100,55,60,5.1f};
+ turbo::archive.points[3]={850,1220,24.9f,1643,1562,historical_time,30,100,55,60,5.1f};
+ assert(turbo::save()&&turbo::persisted);
+ const auto historic_key=std::string(durable_key());const auto historic_bytes=saved.at(historic_key);
+ turbo::Point selected_before[4]{};assert(turbo::archive_snapshot(selected_before,4)==4);
+ const auto old_recent_key=turbo::storage_recent_key.load();
+ turbo::probe(900,1250,1800,24.f,55,60);
+ assert(turbo::storage_recent_key==old_recent_key&&saved.at(historic_key)==historic_bytes);
+ turbo::Point selected_after_probe[4]{};assert(turbo::archive_snapshot(selected_after_probe,4)==4);
+ for(unsigned i=0;i<4;i++)assert(turbo::point_key(selected_after_probe[i])==turbo::point_key(selected_before[i]));
+ g_state.chip_temp_max=40;g_state.vr_temp=43;
+ assert(remember_verified(688,1150,1375,18.7f,40,43)&&turbo::persisted);
+ assert(sizeof(turbo::StoredArchive)==176&&turbo::storage_recent_key==((uint32_t(688)<<16)|1150));
+ const auto recent_keeper_key=std::string(durable_key());const auto recent_keeper=saved.at(recent_keeper_key);
+ turbo::StoredArchive recent_record{};memcpy(&recent_record,recent_keeper.data(),sizeof(recent_record));
+ assert(turbo::stored_valid(recent_record)&&recent_record.version==5);
+ assert(recent_record.points[0].mhz==688&&recent_record.points[0].mv==1150);
+ assert(recent_record.points[1].mhz==838&&recent_record.points[1].mv==1230);
+ assert(recent_record.points[2].mhz==838&&recent_record.points[2].mv==1210);
+ assert(recent_record.points[3].mhz==825&&recent_record.points[3].mv==1210);
+ turbo::Point durable_snapshot[4]{};assert(turbo::archive_snapshot(durable_snapshot,4)==4);
+ assert(turbo::archive_snapshot(nullptr,4)==0&&turbo::archive_snapshot(durable_snapshot,0)==0);
+ for(unsigned i=0;i<4;i++){
+  const auto exported=turbo::to_disk(durable_snapshot[i]);
+  assert(!memcmp(&exported,&recent_record.points[i],sizeof(exported)));
+ }
+ // A rejected point cannot replace the recent key, alter flash, or cause a
+ // successful persistence claim for the rejected measurement.
+ const auto accepted_key=turbo::storage_recent_key.load();const unsigned rejected_writes=nvs_writes;
+ assert(!turbo::remember(688,999,1400,18.5f,40,43));
+ assert(turbo::storage_recent_key==accepted_key&&nvs_writes==rejected_writes&&saved.at(recent_keeper_key)==recent_keeper);
+ turbo::finish();turbo::start();
+ assert(turbo::persisted&&turbo::archive.points[0].mhz==688&&turbo::archive.points[0].mv==1150);
+ reset();g_state.chip_temp_max=40;g_state.vr_temp=43;begin();
+ assert(turbo::restoring()&&turbo::start_point().mhz==688&&turbo::start_point().mv==1150);
+ write_fail=true;
+ assert(remember_verified(700,1150,1390,19.f,40,43));
+ assert(!turbo::persisted&&saved.at(recent_keeper_key)==recent_keeper);
+ const auto volatile_key=turbo::storage_recent_key.load();assert(volatile_key==((uint32_t(700)<<16)|1150));
+ // Keeper-only discovery must not import old points or overwrite the newly
+ // validated in-RAM key when its write failed.
+ turbo::storage_slot=-1;turbo::storage_sequence=0;
+ assert(turbo::load_archive(1,false)&&turbo::storage_recent_key==volatile_key);
+ turbo::Point volatile_snapshot[4]{};assert(turbo::archive_snapshot(volatile_snapshot,4)==4&&volatile_snapshot[0].mhz==700);
+ write_fail=false;turbo::finish();turbo::start();
+ assert(turbo::persisted&&turbo::storage_recent_key==accepted_key&&turbo::archive.points[0].mhz==688);
+ assert(saved.at(recent_keeper_key)==recent_keeper);
+ // Existing best-first V5 files remain readable. Select their newest
+ // nonfuture timestamp as recent; do not assume their first point is recent.
+ auto legacy_order=recent_record;std::swap(legacy_order.points[0],legacy_order.points[3]);
+ ++legacy_order.sequence;legacy_order.crc=turbo::archive_crc(&legacy_order,offsetof(turbo::StoredArchive,crc));
+ const auto *legacy_order_bytes=reinterpret_cast<const unsigned char*>(&legacy_order);
+ saved[recent_keeper_key]={legacy_order_bytes,legacy_order_bytes+sizeof(legacy_order)};
+ turbo::finish();turbo::start();assert(turbo::persisted&&turbo::storage_recent_key==accepted_key);
+ turbo::Point compatible_snapshot[4]{};assert(turbo::archive_snapshot(compatible_snapshot,4)==4&&compatible_snapshot[0].mhz==688);
+ // A future timestamp is history, never permission to mark that pair recent.
+ turbo::archive.points[0].time=uint32_t(time(nullptr))+3600;
+ turbo::restore_recent_point();assert(turbo::storage_recent_key==accepted_key);
+ turbo::finish();saved.clear();turbo::start();
+
 ''' + anchor, 1)
 p.write_text(s)
 stub = root / "tests/stubs/nvs.h"
 stub.write_text(stub.read_text() + "\nint nvs_erase_key(nvs_handle_t,const char*);\n")
-print("V5 production controller regressions: dual-slot CRC, torn write, capacity, retry, config identity and guarded legacy reclamation")
+print("V5 production controller regressions: dual-slot CRC, torn write, capacity, retry, config identity, legacy reclamation, latest verified pair plus three best, export/disk/reboot parity")

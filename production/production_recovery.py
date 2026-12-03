@@ -20,6 +20,9 @@ void recovery_phase(RecoveryState);
 void recovery_wait(RecoveryState,unsigned attempts,uint32_t delay_ms);
 Reason preflight();
 bool restoring();void reject_restore();
+bool reevaluation_candidate(Point&,float current_ghs,uint32_t healthy_since_ms);
+void reevaluation_failed(const Point&);
+void reevaluation_event(const char*);
 void start();''')
 p.write_text(s)
 (root/'overlay/main/core/turbo.h').write_text(s)
@@ -37,6 +40,10 @@ std::atomic<bool> restored_seed{false},session_verified{false};
 struct RejectedSeed{uint16_t f,mv;};RejectedSeed rejected_seeds[turbo_math::MapSize]{};unsigned rejected_count=0;
 bool restore_rejected(const Point &p){for(unsigned q=0;q<rejected_count;q++)if(rejected_seeds[q].f==p.mhz&&rejected_seeds[q].mv==p.mv)return true;return false;}
 std::atomic<unsigned> session_f{0},session_mv{0};std::atomic<float> session_ghs{0};
+// Sole tuner owns these budgets. begin()/network retries do not reset them.
+uint32_t reevaluation_attempt_ms=0;bool reevaluation_attempted=false;
+struct ReevaluationFailure{uint16_t f=0,mv=0;uint32_t when=0;};
+ReevaluationFailure reevaluation_failures[4]{};unsigned reevaluation_failure_next=0;
 const char* recovery_text(RecoveryState s){switch(s){
 case RecoveryState::Boot:return "boot";case RecoveryState::Preflight:return "preflight";
 case RecoveryState::Restore:return "restore";case RecoveryState::Search:return "search";
@@ -116,6 +123,42 @@ void recovery_wait(RecoveryState s,unsigned attempts,uint32_t delay_ms){recovery
 Reason preflight(){return health();}
 bool restoring(){return restored_seed.load();}
 void reject_restore(){if(!restore_rejected(seed)&&rejected_count<turbo_math::MapSize)rejected_seeds[rejected_count++]={seed.mhz,seed.mv};restored_seed=false;}
+bool reevaluation_candidate(Point &out,float current_ghs,uint32_t healthy_since_ms){
+ const uint32_t now=uint32_t(esp_timer_get_time()/1000);
+ if(!active()||!unlocked()||cancelled()||reason()!=Reason::None||!session_verified.load()||
+    now-healthy_since_ms<3600000u||!std::isfinite(current_ghs)||current_ghs<=0||
+    (reevaluation_attempted&&now-reevaluation_attempt_ms<7200000u)||health()!=Reason::None)return false;
+ const auto counters=miner::error_snapshot();
+ if(!counters.valid||counters.transitioning||counters.sample_generation!=counters.mode_generation||
+    now-counters.sample_ms>2*miner::CounterPeriodMs||!std::isfinite(counters.error_pct)||counters.error_pct>=1)return false;
+ const float current_pll=asic::frequency(),budget=power_budget();
+ if(!std::isfinite(current_pll)||current_pll<=0||!std::isfinite(budget)||g_state.pin>budget-.5f)return false;
+ Guard g;if(!g.ok)return false;
+ const auto utc=uint32_t(time(nullptr));bool found=false;
+ // Only full remember()/verified archive entries are eligible; RAM short probes
+ // never grant an automatic upward move. Current config changes clear this map.
+ for(const auto &p:archive.points){
+  float pll=0;bool quarantined=false;
+  for(const auto &failed:reevaluation_failures)
+   if(failed.f==p.mhz&&failed.mv==p.mv&&now-failed.when<21600000u)quarantined=true;
+  if(quarantined||restore_rejected(p)||!turbo_math::valid(p)||p.cap!=requested_cap.load()||
+     p.mhz>max_frequency()||p.mv>1300||p.time>utc||utc-p.time>86400||
+     p.ghs<current_ghs*1.03f||!headroom(p.watts)||p.watts>budget-.5f||
+     g_state.chip_temp_max>p.max_asic+5||g_state.vr_temp>p.max_vr+5||g_state.vin<p.min_vin-.1f||
+     !asic::pll_supported(float(p.mhz),pll)||!std::isfinite(pll)||pll<=current_pll+.01f)continue;
+  if(!found||p.ghs>out.ghs||(p.ghs==out.ghs&&p.watts<out.watts)){out=p;found=true;}
+ }
+ if(found){reevaluation_attempted=true;reevaluation_attempt_ms=now;}
+ return found;
+}
+void reevaluation_failed(const Point &p){
+ // At most three attempts fit in six hours; four entries retain every active
+ // quarantine without allocating or writing flash.
+ reevaluation_failures[reevaluation_failure_next++%4]={p.mhz,p.mv,uint32_t(esp_timer_get_time()/1000)};
+}
+void reevaluation_event(const char *event){
+ journal::record(journal::Code::Transition,journal::Level::Info,unsigned(recovery_state.load()),unsigned(recovery_state.load()),event);
+}
 void sync_cap(uint16_t cap)''')
 s=once(s, 'if(!enabled){stop(Reason::User);', 'if(!enabled){settings::get().autotune=false;settings::save();stop(Reason::User);if(!active()){queued=false;state=4;}')
 s=once(s, 'void stop(Reason r){', '''void stop(Reason r){
@@ -144,6 +187,13 @@ s=once(s, 'settings::get().autotune=true;settings::save();', 'if(!settings::get(
 s=once(s, 'if(!unlocked()||!queued.exchange(false))return false;', 'if(!queued.exchange(false))return false;\n if(!unlocked()){stop(Reason::Settings);state=4;return false;}')
 
 s=once(s, 'void verified(uint16_t f,uint16_t mv,float ghs,float watts){', 'void verified(uint16_t f,uint16_t mv,float ghs,float watts){session_verified=true;session_f=f;session_mv=mv;session_ghs=ghs;recovery_phase(RecoveryState::Hold);')
+s=once(s, 'void holding(Reason r){if(fatal_reason.load()!=Reason::None)return;why=r;state=3;cancel=false;over_power=0;}', '''void holding(Reason r){
+ if(fatal_reason.load()!=Reason::None)return;
+ // The argument records the completed search wall in the journal. A fully
+ // verified HOLD has no current fault; old Power must not classify a later
+ // throughput/error window or arm a new recovery epoch.
+ (void)r;why=Reason::None;state=3;cancel=false;over_power=0;
+}''')
 s=once(s, 'float applied=0;asic::pll_supported', '''const uint32_t now_ms=uint32_t(esp_timer_get_time()/1000),deadline=recovery_deadline.load();
  const uint32_t retry_ms=int32_t(deadline-now_ms)>0?deadline-now_ms:0;
  n+=snprintf(b+n,12288-size_t(n),",\\\"recoveryState\\\":\\\"%s\\\",\\\"recoveryAttempt\\\":%u,\\\"retryInMs\\\":%lu,\\\"telemetryFault\\\":\\\"%s\\\",\\\"lastFault\\\":\\\"%s\\\",\\\"sessionVerified\\\":%s,\\\"sessionFreq\\\":%u,\\\"sessionMv\\\":%u,\\\"sessionGHs\\\":%.3f",recovery_text(recovery_state.load()),recovery_attempt.load(),(unsigned long)retry_ms,telemetry_fault.load(),text(last_fault.load()),session_verified.load()?"true":"false",session_f.load(),session_mv.load(),double(session_ghs.load()));
@@ -271,6 +321,97 @@ s=s[:a]+'''        static bool gamma_search_started=false;
 ''' + s[b:]
 # esp_timer is required by the production policy clock; do not use FreeRTOS ticks across wrap.
 s=once(s, '#include "esp_log.h"', '#include "esp_log.h"\n#include "esp_timer.h"')
+# Recovery is load reduction, not a simultaneous unverified undervolt. Keep
+# voltage fixed throughout a soft-fault selector and require decreasing clocks.
+# Normal SEARCH candidate selection may still use its explicitly measured MV.
+s=once(s, '    turbo::Point candidate;\n    while(turbo::recovery_ready()', '''    const bool preserve_voltage=wall_reason==turbo::Reason::Power||wall_reason==turbo::Reason::Errors||
+        wall_reason==turbo::Reason::Useful||g_state.tuner.phase==TunerPhase::Locked;
+    const uint16_t recovery_mv=board::core_mv();
+    turbo::Point candidate;
+    while(turbo::recovery_ready()''')
+s=once(s, '        if(!apply(candidate.mhz,candidate.mv,true))return false;', '''        if(preserve_voltage){
+            float candidate_pll=0;const float current_pll=asic::frequency();
+            if(!std::isfinite(current_pll)||current_pll<=0){turbo::stop(turbo::Reason::Pll);return false;}
+            if(!asic::pll_supported(float(candidate.mhz),candidate_pll)||!std::isfinite(candidate_pll)||
+               candidate_pll>=current_pll-.01f)continue;
+        }
+        const uint16_t voltage_request=preserve_voltage?recovery_mv:candidate.mv;
+        if(preserve_voltage)below=candidate.mhz;
+        if(!apply(candidate.mhz,voltage_request,true))return false;''')
+s=once(s, '        uint16_t voltage=candidate.mv;', '        uint16_t voltage=voltage_request;')
+old_reason='''        reason=turbo::reason();
+        if(reason==turbo::Reason::None||reason==turbo::Reason::Frequency||reason==turbo::Reason::Voltage||reason==turbo::Reason::Hold)
+            reason=r.verdict==Verdict::Power?turbo::Reason::Power:r.verdict==Verdict::Thermal?turbo::Reason::Thermal:turbo::Reason::Errors;'''
+new_reason='''        reason=turbo::reason();
+        // A completed window owns its verdict. Never substitute an old search
+        // wall for current errors/heat, and never overwrite a hardware/user latch.
+        const bool soft_reason=reason==turbo::Reason::None||reason==turbo::Reason::Frequency||
+            reason==turbo::Reason::Power||reason==turbo::Reason::Errors;
+        if(soft_reason){
+            if(r.verdict==Verdict::Errors)reason=turbo::Reason::Errors;
+            else if(r.verdict==Verdict::Thermal)reason=turbo::Reason::Thermal;
+            else if(r.verdict==Verdict::Power)reason=turbo::Reason::Power;
+        }'''
+s=once(s,old_reason,new_reason)
+reevaluate_phase=r'''enum class ReevaluationResult{Skipped,Held,Exit};
+static ReevaluationResult turbo_reevaluate(uint16_t &f,uint16_t &mv,float &ghs,float current_ghs,uint32_t &healthy_since)
+{
+    turbo::Point candidate;
+    if(!turbo::reevaluation_candidate(candidate,current_ghs,healthy_since))return ReevaluationResult::Skipped;
+    if(held(candidate.mhz)!=candidate.mhz||!turbo::check())return ReevaluationResult::Skipped;
+    const uint16_t previous_f=f,previous_mv=mv;
+    const float previous_ghs=current_ghs;
+    // Capture the healthy point before the first write, and failed telemetry
+    // before any rollback. These are bounded journal events, never flash loops.
+    turbo::reevaluation_event("reevaluate_start");
+    if(!apply(candidate.mhz,candidate.mv,true)){
+        turbo::reevaluation_event("reevaluate_fail");return ReevaluationResult::Exit;
+    }
+    turbo::resume();fresh_readout();
+    Result verified{};uint16_t voltage=candidate.mv;
+    if(turbo_confirm(verified,candidate.mhz,voltage)&&verified.ghs>=candidate.ghs*.95f&&
+       verified.ghs>=previous_ghs*1.03f&&
+       turbo::remember(candidate.mhz,voltage,verified.ghs,verified.pmax,verified.tmax,verified.vrmax)&&turbo::recovery_ready()){
+        f=candidate.mhz;mv=voltage;ghs=verified.ghs;
+        g_state.tuner.best_freq=f;g_state.tuner.best_mv=mv;g_state.tuner.best_ghs=ghs;
+        turbo::verified(f,mv,ghs,verified.pmax);turbo::holding(turbo::Reason::None);
+        turbo::reevaluation_event("reevaluate_pass");healthy_since=uint32_t(esp_timer_get_time()/1000);
+        return ReevaluationResult::Held;
+    }
+    auto failure=turbo::reason();
+    if(failure==turbo::Reason::None||failure==turbo::Reason::Frequency){
+        failure=verified.verdict==Verdict::Thermal?turbo::Reason::Thermal:
+            verified.verdict==Verdict::Power?turbo::Reason::Power:
+            verified.verdict==Verdict::Errors?turbo::Reason::Errors:turbo::Reason::Useful;
+        turbo::stop(failure);
+    }
+    turbo::reevaluation_event("reevaluate_fail");
+    // Missing network/telemetry enters the existing WAIT policy. Critical/user
+    // latches never authorize an automatic restore or another trial.
+    if(failure!=turbo::Reason::Errors&&failure!=turbo::Reason::Power&&failure!=turbo::Reason::Useful)
+        return ReevaluationResult::Exit;
+    turbo::reevaluation_failed(candidate);
+    if(!turbo::recovery_ready()||!apply(previous_f,previous_mv,true))return ReevaluationResult::Exit;
+    turbo::resume();fresh_readout();voltage=previous_mv;
+    if(!turbo_confirm(verified,previous_f,voltage)||verified.ghs<previous_ghs*.95f||
+       !turbo::remember(previous_f,voltage,verified.ghs,verified.pmax,verified.tmax,verified.vrmax)||!turbo::recovery_ready())
+        return ReevaluationResult::Exit;
+    f=previous_f;mv=voltage;ghs=verified.ghs;
+    g_state.tuner.best_freq=f;g_state.tuner.best_mv=mv;g_state.tuner.best_ghs=ghs;
+    turbo::verified(f,mv,ghs,verified.pmax);turbo::holding(turbo::Reason::None);
+    healthy_since=uint32_t(esp_timer_get_time()/1000);
+    return ReevaluationResult::Held;
+}
+'''
+s=once(s,'static void run_turbo_phase(unsigned *network_retries=nullptr)',reevaluate_phase+'\nstatic void run_turbo_phase(unsigned *network_retries=nullptr)')
+s=once(s,'    uint32_t last_hold_archive_ms=uint32_t(esp_timer_get_time()/1000);','    uint32_t last_hold_archive_ms=uint32_t(esp_timer_get_time()/1000);\n    uint32_t healthy_hold_since_ms=last_hold_archive_ms;')
+s=once(s,'            // A complete 10 minute watch, after full VERIFY, ends the retry epoch.', '''            const auto reevaluated=turbo_reevaluate(f,mv,ghs,r.ghs,healthy_hold_since_ms);
+            if(reevaluated==ReevaluationResult::Exit)break;
+            if(reevaluated==ReevaluationResult::Held)last_hold_archive_ms=uint32_t(esp_timer_get_time()/1000);
+            // A complete 10 minute watch, after full VERIFY, ends the retry epoch.''')
+s=once(s,'if((reason==turbo::Reason::Errors||reason==turbo::Reason::Power)&&turbo_select(f,mv,ghs,reason,f))continue;', '''if((reason==turbo::Reason::Errors||reason==turbo::Reason::Power)&&turbo_select(f,mv,ghs,reason,f)){
+            healthy_hold_since_ms=uint32_t(esp_timer_get_time()/1000);continue;
+        }''')
 p.write_text(s)
 
 # Publish failed TPS reads as missing now, not as a fresh copy of a previous value.
@@ -298,7 +439,7 @@ s=once(s,'static bool s_restart=false;', 'static int64_t phase_time_us=1000000;i
 s=once(s,'static bool long_hold=false;', 'static turbo::Reason late_stop=turbo::Reason::None;static bool long_hold=false;')
 s=once(s,'bool remember(uint16_t,uint16_t,float,float,float,float){return true;}', 'bool remember(uint16_t,uint16_t,float,float,float,float){++remember_count;return true;}')
 s=once(s,' probe_f.push_back(f);',' phase_time_us+=int64_t(window)*1000000;\n probe_f.push_back(f);')
-s=once(s,'if(hold_samples<=4)return r;', 'if(hold_samples<=(long_hold?40u:4u))return r;')
+s=once(s,'if(hold_samples<=4)return r;', 'if(hold_samples<=(long_hold?150u:4u))return r;')
 s=once(s,'  hold_f.push_back(f);++hold_samples;', '''  hold_f.push_back(f);++hold_samples;
   if(late_stop!=turbo::Reason::None){
    cfg.autotune=false;turbo::stop(late_stop);
@@ -310,6 +451,116 @@ s=once(s,'static void reset(){','static void reset(){late_stop=turbo::Reason::No
 s=once(s,'int main(){','int main(){\n reset();turbo::restore_seed=true;turbo::weak_restore=true;run_turbo_phase();assert(turbo::rejected_restore==1);bool climbed_after_reject=false;for(auto w:probe_windows)if(w==FAST_WINDOW_S)climbed_after_reject=true;assert(climbed_after_reject&&!hold_f.empty());\n reset();turbo::fail_begin=true;f=900;mv=1230;run_turbo_phase();assert(!turbo::queued&&!turbo::active()&&f==525&&mv==1150);\n reset();turbo::fail_begin=true;powered=false;run_turbo_phase();assert(calls.empty());\n reset();turbo::restore_seed=true;long_hold=true;run_turbo_phase();assert(remember_count>=2);')
 s=once(s,'int main(){','int main(){\n reset();late_stop=turbo::Reason::User;run_turbo_phase();assert(turbo::reason()==turbo::Reason::User);\n reset();late_stop=turbo::Reason::HardwarePower;run_turbo_phase();assert(turbo::reason()==turbo::Reason::HardwarePower&&f==400&&mv==1100);')
 s=once(s,'assert(turbo::selected.empty()&&hold_f.empty()&&f==786&&mv==1170);', 'assert(turbo::selected.empty()&&hold_f.empty()&&f==525&&mv==1150&&turbo::reason()==turbo::Reason::Power);')
+s=once(s,'static std::vector<Point> candidates;static std::vector<unsigned> selected;', 'static std::vector<Point> candidates;static std::vector<unsigned> selected;static std::vector<Reason> hold_walls;')
+s=once(s,'namespace gates{uint16_t max_freq()', '''namespace asic{float frequency(){return bm1370_pll::solve(float(f)).actual;}bool pll_supported(float target,float&actual){auto point=bm1370_pll::solve(target);actual=point.actual;return bool(point);}}
+namespace gates{uint16_t max_freq()''')
+s=once(s,'void holding(Reason r){if(!fatal){why=r;stop_flag=false;}}', 'void holding(Reason r){hold_walls.push_back(r);if(!fatal){why=Reason::None;stop_flag=false;}}')
+s=once(s,'static std::vector<unsigned> probe_f,probe_mv,hold_f;', 'static std::vector<unsigned> probe_f,probe_mv,hold_f,hold_mv;')
+s=once(s,'static unsigned hold_samples=0;', 'static unsigned hold_samples=0;static std::vector<turbo::Reason> hold_current_reasons;')
+s=once(s,'AllUnstable,HoldDrift};', 'AllUnstable,HoldDrift,WindowErrors,WindowThermal};')
+s=once(s,'  hold_f.push_back(f);++hold_samples;', '  hold_mv.push_back(mv);hold_current_reasons.push_back(turbo::reason());\n  hold_f.push_back(f);++hold_samples;')
+s=once(s,'  if(scenario==Scenario::HoldDrift&&hold_samples==2)', '''  if(hold_samples==2&&(scenario==Scenario::WindowErrors||scenario==Scenario::WindowThermal)){
+   turbo::why=turbo::Reason::Power; // emulate an inherited wall, without a new trip
+   r.verdict=scenario==Scenario::WindowErrors?Verdict::Errors:Verdict::Thermal;return r;
+  }
+  if(scenario==Scenario::HoldDrift&&hold_samples==2)''')
+s=once(s,'static void reset(){','static void reset(){scenario=Scenario::Frequency;turbo::hold_walls.clear();hold_mv.clear();hold_current_reasons.clear();')
+s=once(s,'bool recovery_ready(){return !fatal;}', '''static bool reevaluation_enabled=false;static Point reevaluation_point{};
+static std::vector<std::string> reevaluation_events;static std::vector<Point> quarantined;
+bool reevaluation_candidate(Point &p,float,uint32_t healthy_since){
+ if(!reevaluation_enabled||uint32_t(phase_time_us/1000)-healthy_since<3600000u)return false;
+ reevaluation_enabled=false;p=reevaluation_point;return true;
+}
+void reevaluation_failed(const Point&p){quarantined.push_back(p);}
+void reevaluation_event(const char*e){reevaluation_events.push_back(e);}
+bool recovery_ready(){return !fatal;}''')
+s=once(s,'static void reset(){','static void reset(){turbo::reevaluation_enabled=false;turbo::reevaluation_events.clear();turbo::quarantined.clear();')
+s=once(s,'static unsigned hold_samples=0;', 'static turbo::Reason promotion_failure=turbo::Reason::None;static unsigned hold_samples=0;')
+s=once(s,' if(window==FAST_WINDOW_S&&f>=863', ''' if(window==WINDOW_S&&f==825&&promotion_failure!=turbo::Reason::None){
+  if(promotion_failure==turbo::Reason::Errors){r.verdict=Verdict::Errors;return r;}
+  turbo::stop(promotion_failure);r.verdict=Verdict::Aborted;return r;
+ }
+ if(window==FAST_WINDOW_S&&f>=863''')
+s=once(s,'static void reset(){','static void reset(){promotion_failure=turbo::Reason::None;')
+hold_cases=r'''
+ // Recovering a verified point reduces clock first and keeps its current MV.
+ // Old short probes at lower voltage cannot silently underclock/undervolt HOLD.
+ for(auto fault:{turbo::Reason::Errors,turbo::Reason::Power}){
+  reset();scenario=Scenario::Frequency;f=825;mv=1210;
+  turbo::candidates.push_back({800,1180,23,1600,0,1790000000,30,0,55,60,5.1f});
+  turbo::stop(fault);g_state.tuner.phase=TunerPhase::Locked;
+  uint16_t selected_f=825,selected_mv=1210;float selected_ghs=1650;
+  assert(turbo_select(selected_f,selected_mv,selected_ghs,fault,825));
+  assert(f==800&&mv==1210&&selected_f==800&&selected_mv==1210);
+  assert(!probe_windows.empty()&&probe_windows.back()==WINDOW_S&&probe_mv.back()==1210);
+  assert(turbo::reason()==turbo::Reason::None&&!turbo::cancelled());
+ }
+ // Rounded labels 688 and 687 can name the same 687.5 MHz PLL. Recovery must
+ // skip that alias and apply a genuinely lower oscillator point.
+ reset();scenario=Scenario::Frequency;f=688;mv=1210;
+ turbo::candidates.push_back({675,1150,18,1350,0,1790000000,30,0,55,60,5.1f});
+ turbo::candidates.push_back({687,1150,18,1374,0,1790000000,30,0,55,60,5.1f});
+ turbo::stop(turbo::Reason::Errors);g_state.tuner.phase=TunerPhase::Locked;
+ {uint16_t selected_f=688,selected_mv=1210;float selected_ghs=1375;
+  assert(turbo_select(selected_f,selected_mv,selected_ghs,turbo::Reason::Errors,688));
+  assert(selected_f==675&&selected_mv==1210&&f==675&&mv==1210);
+  for(auto measured:probe_f)assert(measured!=687);
+ }
+ // A critical/user fault does not grant permission to apply a candidate.
+ for(auto fault:{turbo::Reason::HardwarePower,turbo::Reason::Thermal,turbo::Reason::User}){
+  reset();scenario=Scenario::Frequency;f=825;mv=1210;
+  turbo::candidates.push_back({800,1180,23,1600,0,1790000000,30,0,55,60,5.1f});
+  turbo::stop(fault);uint16_t selected_f=825,selected_mv=1210;float selected_ghs=1650;
+  assert(!turbo_select(selected_f,selected_mv,selected_ghs,fault,825));
+  assert(calls.empty()&&f==825&&mv==1210&&turbo::reason()==fault);
+ }
+ // A current window error is not re-labelled as a historic Power wall.
+ reset();scenario=Scenario::WindowErrors;run_turbo_phase();
+ assert(turbo::hold_walls.size()==2&&turbo::hold_walls.back()==turbo::Reason::Errors);
+ reset();scenario=Scenario::WindowThermal;run_turbo_phase();
+ assert(turbo::reason()==turbo::Reason::Thermal&&turbo::selected.size()==1);
+ // More than 24h of healthy HOLD keeps the verified point and current reason
+ // clear; periodic watches/checkpoints must not start another search epoch.
+ reset();scenario=Scenario::SoftPower;long_hold=true;run_turbo_phase();
+ assert(hold_samples>=145&&turbo::selected.size()==1&&turbo::hold_walls.size()==1);
+ for(auto observed:hold_current_reasons)assert(observed==turbo::Reason::None);
+ assert(turbo::reason()==turbo::Reason::User&&remember_count>=5);
+ // The actual promotion phase waits a full hour, applies an archived saved
+ // voltage and verifies once; success alone permits a new remembered point.
+ reset();f=688;mv=1150;g_state.tuner.phase=TunerPhase::Locked;
+ turbo::reevaluation_enabled=true;turbo::reevaluation_point={825,1210,24,1650,0,1790000000,30,0,55,60,5.1f};
+ {uint16_t selected_f=688,selected_mv=1150;float selected_ghs=1376;uint32_t healthy_since=1000;
+  phase_time_us=3600000000LL;
+  assert(turbo_reevaluate(selected_f,selected_mv,selected_ghs,1376,healthy_since)==ReevaluationResult::Skipped);
+  assert(calls.empty()&&remember_count==0);
+  phase_time_us+=1000000;
+  assert(turbo_reevaluate(selected_f,selected_mv,selected_ghs,1376,healthy_since)==ReevaluationResult::Held);
+  assert(selected_f==825&&selected_mv==1210&&f==825&&mv==1210&&remember_count==1);
+  assert(probe_windows.size()==1&&probe_windows[0]==WINDOW_S&&probe_mv[0]==1210);
+  assert(turbo::reevaluation_events==std::vector<std::string>({"reevaluate_start","reevaluate_pass"}));
+ }
+ // A soft failure quarantines the candidate and fully verifies the exact
+ // previously confirmed pair. It never uses an old low-voltage short probe.
+ for(auto failed:{turbo::Reason::Errors,turbo::Reason::Power,turbo::Reason::Useful}){
+  reset();f=688;mv=1150;promotion_failure=failed;phase_time_us=3601000000LL;
+  turbo::reevaluation_enabled=true;turbo::reevaluation_point={825,1210,24,1650,0,1790000000,30,0,55,60,5.1f};
+  uint16_t selected_f=688,selected_mv=1150;float selected_ghs=1376;uint32_t healthy_since=1000;
+  assert(turbo_reevaluate(selected_f,selected_mv,selected_ghs,1376,healthy_since)==ReevaluationResult::Held);
+  assert(f==688&&mv==1150&&selected_f==688&&selected_mv==1150&&remember_count==1);
+  assert(probe_windows.size()==2&&probe_windows[0]==WINDOW_S&&probe_windows[1]==WINDOW_S);
+  assert(turbo::quarantined.size()==1&&turbo::quarantined[0].mhz==825&&turbo::quarantined[0].mv==1210);
+  assert(turbo::reevaluation_events==std::vector<std::string>({"reevaluate_start","reevaluate_fail"}));
+ }
+ for(auto failed:{turbo::Reason::User,turbo::Reason::Thermal,turbo::Reason::Voltage,turbo::Reason::Network,turbo::Reason::Telemetry}){
+  reset();f=688;mv=1150;promotion_failure=failed;phase_time_us=3601000000LL;
+  turbo::reevaluation_enabled=true;turbo::reevaluation_point={825,1210,24,1650,0,1790000000,30,0,55,60,5.1f};
+  uint16_t selected_f=688,selected_mv=1150;float selected_ghs=1376;uint32_t healthy_since=1000;
+  assert(turbo_reevaluate(selected_f,selected_mv,selected_ghs,1376,healthy_since)==ReevaluationResult::Exit);
+  assert(remember_count==0&&probe_windows.size()==1&&turbo::quarantined.empty());
+  assert(turbo::reason()==failed&&f==825); // no blind restore after a latch or missing telemetry/session
+ }
+'''
+s=once(s,'int main(){','int main(){\n'+hold_cases)
 p.write_text(s)
 
 p=root/'tests/recovery_policy.cpp';p.write_text((source/'recovery_policy_test.cpp').read_text())
@@ -374,6 +625,69 @@ case=r''' reset();begin();turbo::archive=turbo::Archive{};
  {turbo::Point a;assert(turbo::begin(a));assert(turbo::start_point().mhz!=800);}
  assert(turbo::restore_rejected(rejected));turbo::finish();turbo::start();
  assert(!turbo::restore_rejected(rejected));
+'''
+p.write_text(s.replace(marker,case+marker,1))
+
+# Exercise the real archive selector/budget, alongside the actual phase tests
+# above. The only fake here supplies hardware/clock/NVS inputs to turbo.cpp.
+p=root/'tests/turbo.cpp';s=p.read_text();marker=' if(getenv("AXEFORGE_API_JSON"))'
+assert s.count(marker)==1
+case=r'''
+ auto prepare_reevaluation=[&](){
+  reset();begin();turbo::archive=turbo::Archive{};turbo::probe_count=0;turbo::rejected_count=0;
+  turbo::reevaluation_attempted=false;turbo::reevaluation_failure_next=0;
+  for(auto &failed:turbo::reevaluation_failures)failed={};
+  assert(remember_verified(825,1210,1650,24,55,60));
+  g_state.freq_mhz=688;g_state.core_mv=1150;g_state.vout=1.15f;g_state.pin=18.7f;
+  g_state.iin=18.7f/5.1f;g_state.expected_ghs=1376;g_state.error_pct=.5f;fresh();
+  turbo::verified(688,1150,1376,18.7f);turbo::holding(turbo::Reason::None);
+  return uint32_t(now_us/1000);
+ };
+ auto healthy_since=prepare_reevaluation();turbo::Point higher;
+ now_us+=3599000000LL;fresh();
+ const auto before_promotion_writes=nvs_writes;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ now_us+=1000000;fresh();
+ assert(turbo::reevaluation_candidate(higher,1376,healthy_since)&&higher.mhz==825&&higher.mv==1210);
+ assert(nvs_writes==before_promotion_writes);
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ // Starting another phase after a network recovery does not reset the shared
+ // two-hour attempt budget. No candidate can erase that anti-oscillation gate.
+ turbo::finish();turbo::queued=true;
+ {turbo::Point a;assert(turbo::begin(a));}
+ turbo::verified(688,1150,1376,18.7f);turbo::holding(turbo::Reason::None);fresh();
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ turbo::reevaluation_failed(higher);
+ now_us+=7200000000LL;fresh();
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since)); // six-hour quarantine dominates two-hour retry
+ now_us+=14401000000LL;fresh();
+ assert(turbo::reevaluation_candidate(higher,1376,healthy_since));
+ // RAM search peaks and stale/config-incompatible evidence never promote.
+ healthy_since=prepare_reevaluation();now_us+=3600000000LL;fresh();
+ turbo::archive=turbo::Archive{};turbo::probe(825,1210,1650,24,55,60);
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ auto archive_point=turbo::Point{825,1210,24,1650,0,uint32_t(time(nullptr)),30,0,55,60,5.1f};
+ turbo::archive.points[0]=archive_point;turbo::archive.points[0].time-=86401;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ turbo::archive.points[0]=archive_point;turbo::archive.points[0].cap=25;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ turbo::archive.points[0]=archive_point;turbo::archive.points[0].ghs=1400;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ turbo::archive.points[0]=archive_point;turbo::archive.points[0].watts=25.1f;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ turbo::archive.points[0]=archive_point;turbo::archive.points[0].mhz=687;
+ assert(!turbo::reevaluation_candidate(higher,1376,healthy_since)); // same actual687.5MHz PLL as current688 label
+ // Each hardware/telemetry/user fault prevents an upward write, regardless
+ // of the historic score. The current error requirement is stricter than4%.
+ for(unsigned fault=0;fault<5;++fault){
+  healthy_since=prepare_reevaluation();now_us+=3600000000LL;fresh();
+  if(fault==0)turbo::stop(turbo::Reason::User);
+  if(fault==1)g_state.chip_temp_max=65;
+  if(fault==2)g_state.vout=1.4f;
+  if(fault==3)g_state.telemetry_ms=uint32_t(now_us/1000)-3001;
+  if(fault==4)g_state.error_pct=1.1f;
+  assert(!turbo::reevaluation_candidate(higher,1376,healthy_since));
+ }
 '''
 p.write_text(s.replace(marker,case+marker,1))
 

@@ -20,6 +20,7 @@ text = text[:start] + '''void start(){
  archive=Archive{};config=Config{};persisted=false;storage_error=ESP_OK;
  storage_stage=StorageStage::None;storage_sequence=0;storage_slot=-1;storage_keeper="none";storage_config_persisted=false;
  storage_dirty=false;storage_fallback=false;storage_capacity=false;
+ storage_recent_key=0;storage_recent_cap=0;
  storage_attempted=false;storage_attempt_ms=0;storage_revision=0;
  nvs_handle_t h;const auto opened=nvs_open("af_turbo",NVS_READONLY,&h);
  if(opened==ESP_OK){
@@ -45,7 +46,7 @@ def once(old, new):
     assert text.count(old) == 1, (old[:90], text.count(old))
     text = text.replace(old, new, 1)
 
-once("archive.points[slot]=p;point_generation[slot]=generation;", "archive.points[slot]=p;point_generation[slot]=generation;++storage_revision;")
+once("archive.points[slot]=p;point_generation[slot]=generation;", "archive.points[slot]=p;point_generation[slot]=generation;storage_recent_key=point_key(p);storage_recent_cap=p.cap;++storage_revision;")
 once("bool check(){\n", "bool check(){\n retry_storage();\n")
 once('n+=snprintf(b+n,12288-size_t(n),"],\\\"storageError\\\":%d,\\\"totalSteps\\\":%u,\\\"points\\\":[",storage_error.load(),total_steps);',
      'n+=snprintf(b+n,12288-size_t(n),"],\\\"storageError\\\":%d,\\\"storageStage\\\":\\\"%s\\\",\\\"storageGeneration\\\":%lu,\\\"storageFreeEntries\\\":%lu,\\\"storageCapacityError\\\":%s,\\\"storageFallback\\\":%s,\\\"totalSteps\\\":%u,\\\"points\\\":[",storage_error.load(),storage_stage_name(),(unsigned long)storage_sequence.load(),(unsigned long)storage_free_entries.load(),storage_capacity.load()?"true":"false",storage_fallback.load()?"true":"false",total_steps);')
@@ -72,7 +73,7 @@ once('nvs_handle_t h;if(nvs_open("af_turbo",NVS_READWRITE,&h)!=ESP_OK)return htt
   // A changed configuration invalidates automatic RAM restore eligibility.
   // Retain the last verified physical slot/generation until a newly verified
   // operating point has committed to its alternate slot.
-  archive=Archive{};++storage_revision;storage_dirty=false;persisted=false;
+  archive=Archive{};storage_recent_key=0;storage_recent_cap=0;++storage_revision;storage_dirty=false;persisted=false;
   storage_keeper=storage_slot.load()>=0?"previous_config":"none";
   storage_error=ESP_OK;storage_stage=StorageStage::None;''')
 source.write_text(text)
@@ -82,7 +83,7 @@ for base in [root / "upstream/main/core", root / "overlay/main/core"]:
     h = header.read_text()
     h = h.replace("void start();", "void start();\nbool archive_persisted();int archive_storage_error();const char *archive_storage_stage();\nint archive_keeper_slot();const char *archive_keeper_state();\nunsigned archive_snapshot(Point *out,unsigned capacity);", 1)
     header.write_text(h)
-text = source.read_text().replace("void sync_cap(uint16_t cap)", "bool archive_persisted(){return persisted.load();}\nint archive_storage_error(){return storage_error.load();}\nconst char *archive_storage_stage(){return storage_stage_name();}\nint archive_keeper_slot(){return storage_slot.load();}\nconst char *archive_keeper_state(){return storage_keeper.load();}\nunsigned archive_snapshot(Point *out,unsigned capacity){if(!out)return 0;Guard g;if(!g.ok)return 0;unsigned n=0;for(const auto &p:archive.points)if(turbo_math::valid(p)&&n<capacity)out[n++]=p;return n;}\nvoid sync_cap(uint16_t cap)", 1)
+text = source.read_text().replace("void sync_cap(uint16_t cap)", "bool archive_persisted(){return persisted.load();}\nint archive_storage_error(){return storage_error.load();}\nconst char *archive_storage_stage(){return storage_stage_name();}\nint archive_keeper_slot(){return storage_slot.load();}\nconst char *archive_keeper_state(){return storage_keeper.load();}\nunsigned archive_snapshot(Point *out,unsigned capacity){if(!out||!capacity)return 0;Guard g;if(!g.ok)return 0;Point selected[4]{};const unsigned count=std::min(capacity,select_archive_points(selected));for(unsigned i=0;i<count;i++)out[i]=selected[i];return count;}\nvoid sync_cap(uint16_t cap)", 1)
 source.write_text(text)
 (root / "overlay/main/core/turbo.cpp").write_text(text)
 
