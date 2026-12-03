@@ -2,6 +2,11 @@ name: Production Gamma 601 OTA
 on:
   workflow_dispatch:
     inputs:
+      hold_recovery:
+        description: 'Diagnostic7: focused HOLD regressions and one OTA build; no full audit'
+        required: false
+        type: boolean
+        default: false
       publish_run:
         description: 'Publish an existing successful production run; empty builds firmware'
         required: false
@@ -35,23 +40,38 @@ jobs:
         with:
           node-version: '22'
       - name: Install native test and static analysis dependencies
+        if: inputs.hold_recovery != true
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq g++ make libmbedtls-dev libcjson-dev python3-yaml python3-jsonschema cppcheck clang-tidy
+      - name: Install focused HOLD test dependencies
+        if: inputs.hold_recovery == true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ libcjson-dev python3-yaml python3-jsonschema
       - name: Prepare exact production sources and run sanitizer regressions
+        if: inputs.hold_recovery != true
         run: |
           bash scripts/prepare.sh
           bash scripts/test.sh
           bash scripts/static_analysis.sh
+      - name: Prepare production sources and run focused HOLD regressions
+        if: inputs.hold_recovery == true
+        run: |
+          bash scripts/prepare.sh
+          bash scripts/test_hold.sh
       - name: Install pinned Deslop Python and JavaScript port
+        if: inputs.hold_recovery != true
         run: |
           rustup toolchain install 1.99.0 --profile minimal
           npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.5.2
           cargo +1.99.0 install --locked --git https://github.com/Bor4brn/deslop-please --rev acb918de6bc44d3add02840b6a6e450e30c00636 deslop-please
           deslop-please --version
       - name: Audit real generators and embedded production JavaScript
+        if: inputs.hold_recovery != true
         run: python3 scripts/architecture_audit.py project
       - name: Test Chromium and WebKit with production HTML
+        if: inputs.hold_recovery != true
         run: |
           python3 -m venv project/.venv
           project/.venv/bin/pip install playwright==1.62.0 pyyaml jsonschema
