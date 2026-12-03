@@ -112,6 +112,12 @@ s = once(s, '        g_state.error_pct = (total + err) > 0 ? 100.0f * err / (tot
 # The old aggregate error accumulator no longer supplies the safety sample.
 s = once(s, '        float total = 0, err = 0;', '        float total = 0;')
 s = once(s, '            err += g_state.chip_err_ghs[i];\n', '')
+# Snapshot the shared detection count once and make the fixed array's bound
+# explicit at use; single-ASIC builds must never enter the multi-chip median.
+s = once(s, '        int chips = g_state.chips_detected < AF_NUM_ASICS ? g_state.chips_detected : AF_NUM_ASICS;',
+         '        const int detected = g_state.chips_detected;\n        const int chips = std::min(detected, int(AF_NUM_ASICS));')
+s = once(s, '        if (++periods > 3 && chips > 1 && g_state.expected_ghs > 0) {',
+         '        if (++periods > 3 && chips > 1 && chips <= AF_NUM_ASICS && g_state.expected_ghs > 0) {')
 write('mining/miner.cpp', s)
 
 path = root / 'upstream/main/core/tuner.cpp'
