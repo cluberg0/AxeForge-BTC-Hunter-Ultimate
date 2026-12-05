@@ -61,8 +61,10 @@ if 'struct DurableArchive' in s[a:b]:
     b=s.index('struct DurableArchive',a)
 health='''bool telemetry_error(const char* detail){telemetry_fault=detail;return false;}
 bool fresh(){
- const uint32_t now=uint32_t(esp_timer_get_time()/1000);
  const uint32_t sample=g_state.telemetry_ms.load(),hash=g_state.hash_counter_ms.load();
+ // Read publication timestamps before the clock: a concurrent producer must
+ // not turn a newer sample into an unsigned, apparently ancient age.
+ const uint32_t now=uint32_t(esp_timer_get_time()/1000);
  if(!sample)return telemetry_error("telemetry_missing");
  if(now-sample>3000)return telemetry_error("telemetry_stale");
  // ASIC counter reset after a PLL write has a bounded grace period only.
@@ -565,7 +567,29 @@ p.write_text(s)
 
 p=root/'tests/recovery_policy.cpp';p.write_text((source/'recovery_policy_test.cpp').read_text())
 p=root/'scripts/test.sh';s=p.read_text();anchor='python3 tests/turbo_phase.py';s=once(s,anchor,anchor+'\ng++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/stubs -Ioverlay/main tests/recovery_policy.cpp -o "$T/recovery_policy"\n"$T/recovery_policy"');p.write_text(s)
-p=root/'tests/turbo.cpp';s=p.read_text();s=once(s,'int main(){',"""int main(){
+p=root/'tests/turbo.cpp';s=p.read_text()
+s=once(s,'static int64_t now_us=1000000;int64_t esp_timer_get_time(){return now_us;}', '''static unsigned publish_on_clock=0;
+static int64_t publication_delay_us=1000;
+static int64_t now_us=1000000;int64_t esp_timer_get_time(){
+ const auto sampled=now_us;
+ if(publish_on_clock){
+  const auto mask=publish_on_clock;publish_on_clock=0;now_us+=publication_delay_us;
+  if(mask&1)g_state.hash_counter_ms=uint32_t(now_us/1000);
+  if(mask&2)g_state.telemetry_ms=uint32_t(now_us/1000);
+ }
+ return sampled;
+}''')
+s=once(s,'int main(){',"""int main(){
+ // Publish after clock sampling but before the consumer could load stamps.
+ // Both normal ticks and uint32 millisecond wrap must retain healthy HOLD.
+ for(bool wrapping:{false,true})for(unsigned mask:{1u,2u,3u}){
+  now_us=wrapping?(int64_t(UINT32_MAX)-1)*1000:1000000;
+  reset();begin();turbo::holding(turbo::Reason::None);
+  publication_delay_us=wrapping?3000:1000;publish_on_clock=mask;
+  assert(turbo::fresh()&&publish_on_clock==0);
+  assert(turbo::check()&&turbo::reason()==turbo::Reason::None);
+ }
+ now_us=1000000;
  turbo::start();
  auto telemetry_trip=[&](const char* expected){assert(!turbo::check()&&turbo::reason()==turbo::Reason::Telemetry);assert(!strcmp(turbo::recovery_snapshot().telemetry_fault,expected));assert(!turbo::recovery_ready());};
  reset();begin();g_state.telemetry_ms=0;telemetry_trip("telemetry_missing");
