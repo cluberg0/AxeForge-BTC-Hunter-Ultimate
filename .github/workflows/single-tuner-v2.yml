@@ -23,6 +23,7 @@ on:
       - 'AxeForge-ONESEARCH-build.zip'
       - 'production/**'
       - 'scripts/**'
+      - 'vendor/**'
       - '.github/workflows/single-tuner-v2.yml'
 permissions:
   contents: read

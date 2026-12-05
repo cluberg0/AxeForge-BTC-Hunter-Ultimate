@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def source_inputs():
     files = [ROOT / "AxeForge-ONESEARCH-build.zip", ROOT / "fastsearch_fix.patch"]
     files += list(ROOT.glob("*.py"))
-    for directory in ("production", "scripts"):
+    for directory in ("production", "scripts", "vendor"):
         files += [p for p in (ROOT / directory).rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
     return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
@@ -62,6 +62,8 @@ def main():
             file.write_text(file.read_text().replace(previous, version))
         (project / "upstream/version.txt").write_text(version + "\n")
         metadata = {"schema": 1, "commit": commit, "version": version,
+                    "upstreamCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project / "upstream", text=True).strip(),
+                    "upstreamTree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=project / "upstream", text=True).strip(),
                     "preparedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "sourceDateEpoch": int(subprocess.check_output(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=ROOT, text=True)),
                     "artifact": "axeforge-gamma601-" + version + ".bin",
