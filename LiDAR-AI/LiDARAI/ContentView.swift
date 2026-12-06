@@ -3,7 +3,7 @@ import UIKit
 import Combine
 struct ContentView: View {
     @StateObject private var manager=ARMeshManager()
-    @State private var mesh: ScanMesh?
+    @State private var mesh: PassoCapture?
     var body: some View {
         ZStack {
             ScannerView(manager:manager) { self.mesh=$0 }.opacity(mesh == nil ? 1 : 0).allowsHitTesting(mesh == nil)

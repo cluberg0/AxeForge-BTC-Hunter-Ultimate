@@ -8,22 +8,22 @@ struct ARSurface: UIViewRepresentable {
 }
 struct ScannerView: View {
     @ObservedObject var manager:ARMeshManager
-    let onFinish:(ScanMesh)->Void
+    let onFinish:(PassoCapture)->Void
     @State private var showSettings=false
     @State private var confirmReplace=false
     var body:some View {
         ZStack {
             if manager.supported { ARSurface(manager:manager).ignoresSafeArea() } else {Color.black.ignoresSafeArea()}
-            if manager.running && !manager.hasBox {
+            if manager.running {
                 ZStack {
-                    RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.9),style:StrokeStyle(lineWidth:1.5,dash:[10,5])).frame(width:122,height:122)
+                    if !manager.hasBox { RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.9),style:StrokeStyle(lineWidth:1.5,dash:[10,5])).frame(width:122,height:122) }
                     Image(systemName:"plus").font(.title.weight(.thin)).foregroundStyle(.cyan)
                 }.allowsHitTesting(false)
             }
             VStack(spacing:10) {
                 VStack(alignment:.leading,spacing:9) {
                     HStack {
-                        Label("LiDAR AI 2.0",systemImage:"viewfinder").font(.headline)
+                        Label("Passo Scan",systemImage:"viewfinder").font(.headline)
                         Spacer()
                         Text(manager.tracking).font(.caption).foregroundStyle(manager.running ? .green:.secondary)
                         Button{showSettings=true}label:{Image(systemName:"slider.horizontal.3").font(.title3)}.buttonStyle(.plain)
@@ -50,7 +50,9 @@ struct ScannerView: View {
                         Spacer()
                         Text(manager.depthDistance.map{String(format:"%.0f см",Double($0)*100)} ?? "— см").font(.subheadline.monospacedDigit())
                     }
-                    Text("Процент — оценка охвата ракурсов, не полнота поверхности. Дно не учитывается.").font(.caption2).foregroundStyle(.secondary)
+                    if let h=manager.relativeHeightCM { Text("Высота камеры от центра зоны: \(h) см").font(.caption2) }
+                    if manager.motionWarning {Label("Медленнее",systemImage:"hand.raised").font(.caption).foregroundStyle(.orange)}
+                    Text("Процент приблизительный. Бирюзовый цвет показывает собранную сетку, не точность.").font(.caption2).foregroundStyle(.secondary)
                 }.padding(14).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:20))
                 Spacer()
                 if !manager.supported {Text("Нужен iPhone / iPad с LiDAR.").padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}
@@ -63,9 +65,17 @@ struct ScannerView: View {
                             Spacer()
                             Button {manager.showOverlay.toggle()} label:{Image(systemName:manager.showOverlay ? "eye":"eye.slash")}.buttonStyle(.borderless)
                         }
+                        Button {manager.captureFeature()} label: {
+                            Label(manager.photoBusy ? "Сохранение кадра…" : "Фото крепления · \(manager.features.count)/6",systemImage:"camera.viewfinder").frame(maxWidth:.infinity)
+                        }.buttonStyle(.bordered).disabled(!manager.running || manager.motionWarning || manager.photoBusy || manager.features.count>=6)
                     } else {
+                        Picker("Деталь",selection:$manager.part) {
+                            ForEach(["Передний бампер","Левый порог","Правый порог","Задний бампер","Другая деталь"],id:\.self){Text($0)}
+                        }.font(.subheadline)
+                        Picker("Режим",selection:$manager.detail) {Text("Общий").tag(false);Text("Крепления").tag(true)}.pickerStyle(.segmented)
+                            .onChange(of:manager.detail){ manager.boxSize=$0 ? 0.35 : 1.2 }
                         HStack {Text("Размер рамки");Spacer();Text(String(format:"%.0f см",manager.boxSize*100)).monospacedDigit()}.font(.caption)
-                        Slider(value:$manager.boxSize,in:0.15...1.5,step:0.05).tint(.cyan)
+                        Slider(value:$manager.boxSize,in:(manager.detail ? 0.15...0.85 : 0.55...2.40),step:0.05).tint(.cyan)
                     }
                     if !manager.hasBox {
                         Button{ if manager.running {manager.setBox()}else{manager.start()} }label:{
@@ -76,7 +86,7 @@ struct ScannerView: View {
                             Button{if manager.running{manager.pause()}else{manager.start()}}label:{Label(manager.running ? "Пауза":"Продолжить",systemImage:manager.running ? "pause.fill":"play.fill").frame(maxWidth:.infinity)}.buttonStyle(.bordered)
                             Button{confirmReplace=true}label:{Label("Заново",systemImage:"arrow.counterclockwise").frame(maxWidth:.infinity)}.buttonStyle(.bordered)
                         }
-                        Button{if let m=manager.finish(){onFinish(m)}}label:{Label("Завершить скан",systemImage:"checkmark.circle.fill").frame(maxWidth:.infinity).padding(.vertical,5)}.buttonStyle(.borderedProminent).tint(.teal).disabled(manager.faceCount==0)
+                        Button{if let m=manager.finish(){onFinish(m)}}label:{Label("Завершить скан",systemImage:"checkmark.circle.fill").frame(maxWidth:.infinity).padding(.vertical,5)}.buttonStyle(.borderedProminent).tint(.teal).disabled(manager.faceCount==0 || manager.photoBusy)
                     }
                 }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20)).disabled(!manager.supported)
             }.padding()
@@ -88,7 +98,7 @@ struct ScannerView: View {
                     Section("Выбор объекта") {
                         Toggle("Автоматическая дистанция LiDAR",isOn:$manager.autoDepth)
                         if !manager.autoDepth {HStack {Text("Дистанция");Slider(value:$manager.distance,in:0.2...1.5,step:0.05);Text(String(format:"%.2f м",manager.distance))}}
-                        HStack{Text("Сторона рамки");Slider(value:$manager.boxSize,in:0.15...1.5,step:0.05);Text(String(format:"%.2f м",manager.boxSize))}
+                        HStack{Text("Сторона рамки");Slider(value:$manager.boxSize,in:(manager.detail ? 0.15...0.85 : 0.55...2.40),step:0.05);Text(String(format:"%.2f м",manager.boxSize))}
                         Text("Параметры области применяются при следующем выборе объекта.").font(.caption)
                     }.disabled(manager.hasBox)
                     Section("Отображение и фильтрация"){
@@ -96,7 +106,7 @@ struct ScannerView: View {
                         Toggle("Исключать распознанные стены, пол и потолок",isOn:$manager.omitRoom).disabled(manager.hasBox)
                     }
                     Section("Как сканировать") {
-                        Text("Положите неподвижный объект на поверхность. Держите камеру примерно в 20–100 см, наведите прицел на центр видимой поверхности, задайте размер рамки и начните. Медленно обойдите предмет и снимите его сверху. Не вращайте сам объект. Прозрачные, блестящие и очень мелкие детали LiDAR может не увидеть.")
+                        Text("Для бампера пройдите слева направо и снимите нижнюю кромку под углом. Блестящий пластик снимайте при рассеянном свете. Для креплений используйте отдельный скан, наведите прицел на нужную точку и снимите фото с линейкой в плоскости детали. Проверьте сетку перед экспортом.")
                     }
                 }.navigationTitle("Настройки сканера").toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){showSettings=false}}}
             }

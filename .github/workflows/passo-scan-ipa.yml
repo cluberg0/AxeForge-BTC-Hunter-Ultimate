@@ -1,0 +1,42 @@
+name: Passo Scan IPA
+on:
+  push:
+    branches: [passo-scan-ios]
+    paths: ['LiDAR-AI/**', '.github/workflows/passo-scan-ipa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: LiDAR-AI
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate app icon
+        run: python3 generate-icon.py
+      - name: Test mesh and export ZIP
+        run: |
+          swiftc LiDARAI/MeshProcessor.swift Tests/MeshTests.swift -o /tmp/mesh-tests
+          /tmp/mesh-tests
+          swiftc LiDARAI/MeshProcessor.swift Tests/BundleTests.swift -o /tmp/bundle-tests
+          ARCHIVE=$(/tmp/bundle-tests)
+          unzip -t "$ARCHIVE"
+          unzip -p "$ARCHIVE" measurements.json | python3 -c 'import json,sys;p=json.load(sys.stdin);assert p["units"]=="mm" and p["features"][0]["measuredMM"]==8.3 and p["skippedMotionFrames"]==3'
+      - name: Compile unsigned iPhone app
+        run: |
+          xcodebuild -project LiDARAI.xcodeproj -scheme LiDARAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+      - name: Package IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/LiDARAI.app dist/Payload/
+          test -f dist/Payload/LiDARAI.app/LiDARAI
+          cd dist
+          zip -qry PassoScan-v3-unsigned.ipa Payload
+          unzip -t PassoScan-v3-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PassoScan-v3-unsigned
+          path: LiDAR-AI/dist/PassoScan-v3-unsigned.ipa
+          if-no-files-found: error

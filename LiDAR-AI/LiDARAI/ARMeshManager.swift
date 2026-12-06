@@ -6,6 +6,9 @@ import Combine
 import AVFoundation
 import CoreVideo
 import simd
+import CoreImage
+import UIKit
+import CoreMotion
 
 private struct DepthSample {
     let point: SIMD3<Float>
@@ -75,7 +78,13 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var frameTriangles=0
     @Published private(set) var captureFrames=0
     @Published private(set) var hint="Запустите камеру и наведите прицел на объект."
-    @Published var boxSize: Double=0.35
+    @Published var part = "Передний бампер"
+    @Published var detail = false
+    @Published private(set) var photoBusy = false
+    @Published private(set) var relativeHeightCM: Int?
+    @Published private(set) var motionWarning=false
+    @Published private(set) var features: [ScanFeature] = []
+    @Published var boxSize: Double=1.20
     @Published var distance: Double=0.65
     @Published var autoDepth=true
     @Published var omitRoom=true
@@ -84,6 +93,14 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     let supported=ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     weak var view: ARView?
     private var region: Bounds?
+    private var photos: [CapturePhoto] = []
+    private var captureGeneration = UUID()
+    private let photoContext = CIContext()
+    private let motion=CMMotionManager()
+    private var skippedMotionFrames=0
+    private var cameraHeightRange: ClosedRange<Float>?
+    private var previousDirection: SIMD3<Float>?
+    private var highResFormat = false
     private var outline: AnchorEntity?
     private var overlay: AnchorEntity?
     private var overlayModel: ModelEntity?
@@ -113,6 +130,9 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         c.sceneReconstruction = .meshWithClassification
         c.frameSemantics.insert(.sceneDepth)
         c.worldAlignment = .gravity
+        let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing
+        if let format = format { c.videoFormat = format }
+        highResFormat = format != nil
         return c
     }
     func start() {
@@ -126,15 +146,21 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         default: error="Разрешите камеру в Настройках."; return
         }
         error=nil; running=true; lastPose=nil
+        if motion.isDeviceMotionAvailable && !motion.isDeviceMotionActive {
+            motion.deviceMotionUpdateInterval=1.0/40.0
+            motion.startDeviceMotionUpdates()
+        }
         if initialized { ar.session.run(configuration()) }
         else { initialized=true; ar.session.run(configuration(),options:[.resetTracking,.removeExistingAnchors]) }
         hint=hasBox ? "Медленно обходите объект вокруг." : "Наведите прицел на середину объекта и нажмите «Сканировать объект»."
     }
-    func pause() { running=false; view?.session.pause(); tracking="Пауза" }
+    func pause() { running=false; view?.session.pause(); motion.stopDeviceMotionUpdates(); motionWarning=false; tracking="Пауза" }
     private func clearCapture() {
         region=nil; hasBox=false; outline?.removeFromParent(); outline=nil
         overlay?.removeFromParent(); overlay=nil; overlayModel=nil
-        fusion=DepthFusion(spacing:Float(max(0.004,min(0.010,boxSize/80))))
+        fusion=DepthFusion(spacing:detail ? 0.003 : 0.007)
+        previousDirection=nil; skippedMotionFrames=0; cameraHeightRange=nil; relativeHeightCM=nil; motionWarning=false
+        photoBusy=false; captureGeneration=UUID(); photos.removeAll(); features.removeAll()
         labels.removeAll(); sectors=Array(repeating:false,count:24)
         sectorHits=Array(repeating:0,count:24); sectorLastPosition.removeAll()
         faceCount=0; vertexCount=0; frameTriangles=0; captureFrames=0
@@ -170,21 +196,22 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         let z:Float
         if autoDepth {
             guard let d=Self.centerDepth(frame) else {error="LiDAR не видит поверхность. Подойдите на 20–100 см, наведитесь и попробуйте снова.";return}
-            z=d+min(Float(boxSize)*0.23,0.16)
+            z=d+min(Float(boxSize)*0.09,0.12)
         } else { z=Float(distance) }
         clearCapture()
-        let center=origin+forward*z,half=SIMD3<Float>(repeating:Float(boxSize)/2)
+        let center=origin+forward*z
+        let half=detail ? SIMD3<Float>(repeating:Float(boxSize)/2) : SIMD3<Float>(Float(boxSize)/2,0.55,Float(boxSize)/2)
         region=Bounds(min:center-half,max:center+half); hasBox=true; error=nil
-        drawBox(center:center,size:Float(boxSize))
+        drawBox(center:center,size:half*2)
         hint="Обходите объект по кругу, затем снимите его сверху."
         refresh(frame,force:true)
     }
-    private func drawBox(center: SIMD3<Float>,size:Float) {
+    private func drawBox(center: SIMD3<Float>,size:SIMD3<Float>) {
         guard let ar=view else {return}
         let anchor=AnchorEntity(world:center),h=size/2, thickness:Float=0.0018
         let mat=UnlitMaterial(color:.white)
-        for axis in 0..<3 {for a in [-h,h] {for b in [-h,h] {
-            var dims=SIMD3<Float>(repeating:thickness); dims[axis]=size
+        for axis in 0..<3 {for a in [-h[(axis+1)%3],h[(axis+1)%3]] {for b in [-h[(axis+2)%3],h[(axis+2)%3]] {
+            var dims=SIMD3<Float>(repeating:thickness); dims[axis]=size[axis]
             var p=SIMD3<Float>.zero; p[(axis+1)%3]=a; p[(axis+2)%3]=b
             let e=ModelEntity(mesh:.generateBox(size:dims),materials:[mat]);e.position=p;anchor.addChild(e)
         }}}
@@ -201,7 +228,21 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         case .notAvailable: tracking="Нет трекинга";return
         case .limited: tracking="Двигайтесь медленнее";return
         }
-        guard hasBox else {return}
+        guard hasBox,let region=region else {return}
+        let cm=(Self.cameraPosition(frame).y-region.center.y)*100
+        relativeHeightCM=Int(cm.rounded())
+        let range=cameraHeightRange ?? (cm...cm)
+        cameraHeightRange=min(range.lowerBound,cm)...max(range.upperBound,cm)
+        if let imu=motion.deviceMotion {
+            let g=imu.rotationRate, a=imu.userAcceleration
+            let gyro=g.x*g.x+g.y*g.y+g.z*g.z
+            let shake=a.x*a.x+a.y*a.y+a.z*a.z
+            motionWarning=gyro>0.85*0.85 || shake>0.38*0.38
+            if motionWarning {
+                skippedMotionFrames+=1;hint="Двигайте телефон медленнее: быстрый кадр пропущен."
+                return
+            }
+        }
         refresh(frame,force:false)
     }
     func session(_ session:ARSession,didFailWithError error: Error) {self.error=error.localizedDescription;pause()}
@@ -221,7 +262,10 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     private func refresh(_ frame:ARFrame,force:Bool) {
         guard let box=region,let depth=frame.sceneDepth else {hint="Нет карты глубины LiDAR.";return}
         let position=Self.cameraPosition(frame)
-        if !force,let p=lastPose,simd_distance(p,position)<0.018 {return}
+        let cameraZ=frame.camera.transform.columns.2
+        let direction=SIMD3(cameraZ.x,cameraZ.y,cameraZ.z)
+        if !force,let p=lastPose,let old=previousDirection,
+           simd_distance(p,position)<(detail ? 0.010 : 0.018),simd_dot(old,direction)>0.997 {return}
         if frame.timestamp-lastClassify>1.5 {updateLabels(frame,box:box);lastClassify=frame.timestamp}
         let buffer=depth.depthMap,conf=depth.confidenceMap
         CVPixelBufferLockBaseAddress(buffer,.readOnly)
@@ -238,7 +282,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         let sx=Float(w)/Float(res.width),sy=Float(h)/Float(res.height)
         let fx=K.columns.0.x*sx,fy=K.columns.1.y*sy,cx=K.columns.2.x*sx,cy=K.columns.2.y*sy
         let t=frame.camera.transform
-        let step=2, cols=(w-1)/step+1,rows=(h-1)/step+1
+        let step=detail ? 1 : 2, cols=(w-1)/step+1,rows=(h-1)/step+1
         var samples=Array<DepthSample?>(repeating:nil,count:cols*rows)
         for j in 0..<rows {for i in 0..<cols {
             let x=i*step,y=j*step,z=ptr[y*stride+x]
@@ -264,7 +308,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         }}
         frameTriangles=accepted;faceCount=fusion.mesh.faces.count;vertexCount=fusion.mesh.vertices.count
         if accepted>=20 {
-            lastPose=position; captureFrames+=1
+            lastPose=position; previousDirection=direction; captureFrames+=1
             updateCoverage(position,center:box.center)
             hint=coverage>=85 ? "Почти все ракурсы пройдены. Проверьте пропуски сетки." : "Обходите объект. Бирюзовое покрытие — сохранённые треугольники."
         } else { hint="Мало глубины в рамке. Подойдите ближе или измените угол." }
@@ -302,10 +346,75 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
             else {let model=ModelEntity(mesh:resource,materials:[material]);overlay.addChild(model);overlayModel=model}
         } catch {hint="Не удалось показать сетку: \(error.localizedDescription)"}
     }
-    func finish()->ScanMesh? {
+    func captureFeature() {
+        guard running, hasBox, !motionWarning, !photoBusy, let ar=view, let frame=ar.session.currentFrame else { return }
+        guard features.count<6 else { error="До 6 фото на одну зону. Завершите этот скан и начните следующую зону.";return }
+        guard case .normal=frame.camera.trackingState else { error="Дождитесь стабильного трекинга перед фото.";return }
+        let token=captureGeneration
+        let point=Self.centerDepth(frame).map { d -> [Float] in
+            let k=frame.camera.intrinsics, r=frame.camera.imageResolution
+            let x=(Float(r.width)/2-k.columns.2.x)*d/k.columns.0.x
+            let y = -(Float(r.height)/2-k.columns.2.y)*d/k.columns.1.y
+            let p=frame.camera.transform*SIMD4(x,y,-d,1)
+            return [p.x*1000,p.y*1000,p.z*1000]
+        }
+        error=nil;photoBusy=true
+        if highResFormat {
+            ar.session.captureHighResolutionFrame { [weak self] hi, _ in
+                DispatchQueue.main.async {
+                    guard let self=self, self.captureGeneration==token else {return}
+                    self.storePhoto(hi ?? frame,point:point,highRes:hi != nil)
+                }
+            }
+        } else {storePhoto(frame,point:point,highRes:false)}
+    }
+    private func storePhoto(_ frame:ARFrame,point:[Float]?,highRes:Bool) {
+        defer {photoBusy=false}
+        let source=CIImage(cvPixelBuffer:frame.capturedImage)
+        func jpeg(cap:Int,maxSide:CGFloat) -> (Data,[Int])? {
+            let wide=max(source.extent.width,source.extent.height)
+            var scale=min(1,maxSide/wide)
+            for _ in 0..<7 {
+                let resized=source.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+                if let cg=photoContext.createCGImage(resized,from:resized.extent.integral) {
+                    for q:CGFloat in [0.89,0.73,0.57,0.42] {
+                        if let data=UIImage(cgImage:cg).jpegData(compressionQuality:q),data.count<=cap {
+                            return (data,[cg.width,cg.height])
+                        }
+                    }
+                }
+                scale *= 0.73
+            }
+            return nil
+        }
+        guard let compact=jpeg(cap:210_000,maxSide:1800) else {error="Не удалось сохранить фото.";return}
+        let full=jpeg(cap:3_000_000,maxSide:max(source.extent.width,source.extent.height))
+        let filename="detail-\(features.count+1).jpg"
+        let t=frame.camera.transform.columns,k=frame.camera.intrinsics.columns,res=frame.camera.imageResolution
+        let matrix:[Float]=[t.0.x,t.0.y,t.0.z,t.0.w,t.1.x,t.1.y,t.1.z,t.1.w,t.2.x,t.2.y,t.2.z,t.2.w,t.3.x,t.3.y,t.3.z,t.3.w]
+        let intrinsics:[Float]=[k.0.x,k.0.y,k.0.z,k.1.x,k.1.y,k.1.z,k.2.x,k.2.y,k.2.z]
+        photos.append(CapturePhoto(name:filename,compactJPEG:compact.0,fullJPEG:full?.0))
+        features.append(ScanFeature(id:UUID(),label:"Точка \(features.count+1)",kind:"Отверстие",measuredMM:nil,notes:"",
+                         pointApproxMM:point,photo:filename,photoPixels:compact.1,
+                         cameraImageResolution:[Int(res.width),Int(res.height)],cameraIntrinsicsColumns:intrinsics,
+                         cameraToWorldColumnsMeters:matrix,highResolutionCapture:highRes))
+    }
+    func finish()->PassoCapture? {
         let raw=fusion.snapshot()
-        guard !raw.faces.isEmpty else {error="Нет захваченной геометрии. Выберите объект и дождитесь бирюзового покрытия.";return nil}
-        pause();let mesh=raw.centeredMM();modelMesh=Self.makeMDL(mesh);return mesh
+        guard !photoBusy,let bounds=raw.bounds,!raw.faces.isEmpty else {error="Дождитесь сетки и завершения кадра.";return nil}
+        pause()
+        let p=bounds.center*1000
+        let aligned=features.map { f -> ScanFeature in
+            let q=f.pointApproxMM.map { [$0[0]-p.x,$0[1]-p.y,$0[2]-p.z] }
+            return ScanFeature(id:f.id,label:f.label,kind:f.kind,measuredMM:f.measuredMM,notes:f.notes,
+                               pointApproxMM:q,photo:f.photo,photoPixels:f.photoPixels,cameraImageResolution:f.cameraImageResolution,
+                               cameraIntrinsicsColumns:f.cameraIntrinsicsColumns,cameraToWorldColumnsMeters:f.cameraToWorldColumnsMeters,
+                               highResolutionCapture:f.highResolutionCapture)
+        }
+        return PassoCapture(mesh:raw.centeredMM(),originMM:[p.x,p.y,p.z],part:part,
+                            mode:detail ? "detail" : "overview",frames:captureFrames,skippedMotionFrames:skippedMotionFrames,
+                            cameraHeightRangeCM:cameraHeightRange.map{[$0.lowerBound,$0.upperBound]},
+                            features:aligned,photos:photos)
     }
     private static func vector(_ source: ARGeometrySource,_ i:Int) -> SIMD3<Float> {
         let p=source.buffer.contents().advanced(by:source.offset+i*source.stride)

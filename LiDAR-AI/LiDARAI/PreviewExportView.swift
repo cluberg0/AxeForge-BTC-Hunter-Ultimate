@@ -2,78 +2,109 @@ import SwiftUI
 import SceneKit
 import UIKit
 
-private struct Prepared: Sendable {
-    let mesh: ScanMesh
-    let obj: String
-    let prompt: String
-}
 private struct ShareItem: Identifiable { let id=UUID(); let url: URL }
 private struct ShareSheet: UIViewControllerRepresentable {
     let url:URL
-    func makeUIViewController(context:Context)->UIActivityViewController { UIActivityViewController(activityItems:[url],applicationActivities:nil) }
+    func makeUIViewController(context:Context)->UIActivityViewController {
+        UIActivityViewController(activityItems:[url],applicationActivities:nil)
+    }
     func updateUIViewController(_ uiViewController:UIActivityViewController,context:Context) {}
 }
 struct PreviewExportView: View {
-    let source:ScanMesh
+    let source:PassoCapture
     let onBack:()->Void
-    @State private var target:Double=1200
-    @State private var wire=true
-    @State private var result:Prepared?
+    @State private var wire=false
+    @State private var features:[ScanFeature]=[]
     @State private var scene=SCNScene()
     @State private var share:ShareItem?
     @State private var message=""
-    @State private var preparing=true
+    @State private var working=false
+    @State private var full=false
+    @State private var measurements:[UUID:String]=[:]
+    private let kinds=["Отверстие","Ширина паза","Между центрами","Контрольный размер","Другое"]
     var body: some View {
-        VStack(spacing:10) {
-            HStack { Button(action:onBack) { Label("Сканер",systemImage:"chevron.left") }; Spacer(); Text("AI-подготовка").font(.headline); Spacer() }.padding(.horizontal)
-            SceneView(scene:scene,pointOfView:nil,options:[.allowsCameraControl,.autoenablesDefaultLighting]).frame(minHeight:180).background(Color.black).clipShape(RoundedRectangle(cornerRadius:18)).padding(.horizontal)
-            Picker("Вид",selection:$wire) { Text("Сетка / Полигоны").tag(true); Text("Сплошной").tag(false) }.pickerStyle(.segmented).padding(.horizontal).onChange(of:wire) { value in scene.rootNode.childNode(withName:"mesh",recursively:true)?.geometry?.firstMaterial?.fillMode=value ? .lines:.fill }
+        NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    Text("Габариты X × Y × Z, мм").font(.caption).foregroundStyle(.secondary)
-                    Text(MeshProcessor.dimensions(source.bounds)).font(.title2.monospacedDigit())
-                    if let result=result { Text("После редукции: \(MeshProcessor.dimensions(result.mesh.bounds)) мм").font(.caption) }
-                    Text("Детализация для AI").font(.headline)
-                    HStack { Text("200"); Slider(value:$target,in:200...2500,step:50); Text("\(Int(target))").monospacedDigit() }
-                    if preparing { ProgressView("Упрощение сетки…") }
-                    if let result=result {
-                        Text("\(source.faces.count) → \(result.mesh.faces.count) треугольников · \(result.mesh.vertices.count) вершин").font(.subheadline)
-                        Text("OBJ: \(result.obj.count) символов · ≈ \(result.obj.utf8.count/3) токенов").font(.caption)
-                        Text("Промпт + OBJ: ≈ \(result.prompt.utf8.count/3) токенов (грубая оценка, не токенизатор).").font(.caption).foregroundStyle(.secondary)
+                VStack(alignment:.leading,spacing:14) {
+                    SceneView(scene:scene,pointOfView:nil,options:[.allowsCameraControl,.autoenablesDefaultLighting])
+                        .frame(height:245).background(Color.black).clipShape(RoundedRectangle(cornerRadius:14))
+                    Toggle("Рёбра сетки",isOn:$wire).onChange(of:wire) { value in
+                        scene.rootNode.childNode(withName:"mesh",recursively:true)?.geometry?.firstMaterial?.fillMode=value ? .lines:.fill
                     }
-                    Text("LiDAR не является измерительным инструментом миллиметровой точности. Упрощение может изменить габариты, отверстия и мелкие детали.").font(.caption).foregroundStyle(.secondary)
-                    Button { export() } label: { Label("Экспорт .OBJ для ChatGPT",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity) }.buttonStyle(.borderedProminent).disabled(preparing || result?.mesh.faces.isEmpty != false)
-                    Button { if let result=result { UIPasteboard.general.string=result.prompt; message="Промпт и OBJ скопированы" } } label: { Label("Скопировать промпт + данные",systemImage:"doc.on.doc").frame(maxWidth:.infinity) }.buttonStyle(.bordered).disabled(preparing || result?.mesh.faces.isEmpty != false)
-                    if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+                    Text("\(MeshProcessor.dimensions(source.mesh.bounds)) мм · \(source.mesh.faces.count) треугольников")
+                        .font(.caption.monospacedDigit())
+                    Text("Отверстия и крепления").font(.headline)
+                    Text("Точки LiDAR приблизительные. Впиши размер с линейки или штангенциркуля, если он нужен для посадки детали.").font(.caption)
+                    ForEach($features) { $feature in
+                        VStack(alignment:.leading,spacing:8) {
+                            TextField("Метка, например клипса слева",text:$feature.label)
+                                .textFieldStyle(.roundedBorder)
+                            Picker("Тип замера",selection:$feature.kind){ ForEach(kinds,id:\.self){Text($0)} }
+                            TextField("Размер вручную, мм",text:Binding(get:{
+                                measurements[feature.id] ?? ""
+                            },set:{measurements[feature.id]=$0})).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                            TextField("Примечание: где находится или какие точки замерены",text:$feature.notes)
+                                .textFieldStyle(.roundedBorder)
+                            if let photo=feature.photo, let data=source.photos.first(where:{$0.name==photo})?.compactJPEG,
+                               let image=UIImage(data:data) {
+                                Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:155)
+                            }
+                        }.padding(10).background(.thinMaterial,in:RoundedRectangle(cornerRadius:10))
+                    }
+                    Button {
+                        features.append(ScanFeature(id:UUID(),label:"Замер \(features.count+1)",kind:"Контрольный размер",
+                            measuredMM:nil,notes:"",pointApproxMM:nil,photo:nil,photoPixels:nil,cameraImageResolution:nil,
+                            cameraIntrinsicsColumns:nil,cameraToWorldColumnsMeters:nil,highResolutionCapture:nil))
+                    } label: { Label("Добавить ручной замер",systemImage:"plus.circle") }.disabled(features.count>=24)
+                    Toggle("Добавить фото в полном размере",isOn:$full)
+                    Text(full ? "Один ZIP, но может быть больше 5 МБ. Отправь через веб-версию." : "Один ZIP до 5 МБ для отправки с iPhone. Сетка PLY сохраняется без упрощения при экспорте.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button { export() } label:{
+                        Label(working ? "Готовлю файл…" : "Сохранить и поделиться ZIP",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)
+                    }.buttonStyle(.borderedProminent).disabled(working)
+                    if !message.isEmpty { Text(message).font(.footnote) }
                 }.padding()
-            }.background(.thinMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal)
-        }.padding(.vertical)
-        .task(id:Int(target)) {
-            preparing=true; message=""
-            let goal=Int(target), input=source
-            do { try await Task.sleep(nanoseconds:180_000_000) } catch { return }
-            let work=Task.detached(priority:.userInitiated) { () -> Prepared in
-                var meters=input; meters.vertices=input.vertices.map{$0/1000}
-                var m=MeshProcessor.simplify(meters,target:goal); m.vertices=m.vertices.map{$0*1000}
-                if let b=m.bounds { m.vertices=m.vertices.map{$0-b.center} }
-                m=MeshProcessor.roundedForOBJ(m)
-                let obj=MeshProcessor.obj(m,original:input.bounds)
-                return Prepared(mesh:m,obj:obj,prompt:MeshProcessor.prompt(obj))
-            }
-            let prepared=await withTaskCancellationHandler(operation:{await work.value},onCancel:{work.cancel()})
-            guard !Task.isCancelled else {return}
-            result=prepared; scene=Self.makeScene(prepared.mesh,wire:wire); preparing=false
+            }.navigationTitle(source.part).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Назад",action:onBack).disabled(working) } }
         }
-        .sheet(item:$share) { ShareSheet(url:$0.url) }
+        .onAppear{
+            features=source.features
+            measurements=Dictionary(uniqueKeysWithValues:source.features.compactMap { f in
+                f.measuredMM.map { (f.id,String($0)) }
+            })
+        }
+        .task {
+            let mesh=source.mesh
+            let preview=await Task.detached(priority:.userInitiated){ MeshProcessor.simplify(mesh,target:22000) }.value
+            guard !Task.isCancelled else{return}
+            scene=Self.makeScene(preview,wire:wire)
+        }
+        .sheet(item:$share){ShareSheet(url:$0.url)}
+    }
+    private static func mm(_ input:String)->Double? {
+        let s=input.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
+        guard let d=Double(s),d.isFinite,d>0,d<=100000 else{return nil}
+        return d
     }
     private func export() {
-        guard let result=result else {return}
-        do {
-            let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
-            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-            let url=dir.appendingPathComponent("LiDAR-AI-v2.obj"); try result.obj.write(to:url,atomically:true,encoding:.utf8)
-            share=ShareItem(url:url)
-        } catch { message=error.localizedDescription }
+        if measurements.values.contains(where:{ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && Self.mm($0)==nil }) {
+            message="Проверь ручные замеры: нужно положительное число в мм."
+            return
+        }
+        working=true;message=""
+        let scan=source, hi=full, items=features.map { item -> ScanFeature in
+            var f=item
+            if let input=measurements[f.id] {f.measuredMM=Self.mm(input)}
+            return f
+        }
+        Task {
+            let result=await Task.detached(priority:.userInitiated){Result{try PassoBundle.write(scan,features:items,fullPhotos:hi)}}.value
+            working=false
+            switch result {
+            case .success(let url): share=ShareItem(url:url)
+            case .failure(let e): message=e.localizedDescription
+            }
+        }
     }
     private static func makeScene(_ mesh:ScanMesh,wire:Bool)->SCNScene {
         let scene=SCNScene(); scene.background.contents=UIColor(white:0.06,alpha:1)

@@ -133,3 +133,131 @@ enum MeshProcessor {
         "Вот 3D-скан объекта в Wavefront OBJ. Единицы: мм, Y вверх. Определи геометрию, оцени габариты, отверстия, плоскости и симметрию. Отметь шум, пропуски и неопределенность. Не выдумывай невидимые поверхности. Предложи исправленный OBJ или параметрический OpenSCAD-код с размерами и допущениями.\n\n"+obj
     }
 }
+
+struct ScanFeature: Codable, Sendable, Identifiable {
+    let id: UUID
+    var label: String
+    var kind: String
+    var measuredMM: Double?
+    var notes: String
+    let pointApproxMM: [Float]?
+    let photo: String?
+    let photoPixels: [Int]?
+    let cameraImageResolution: [Int]?
+    let cameraIntrinsicsColumns: [Float]?
+    let cameraToWorldColumnsMeters: [Float]?
+    let highResolutionCapture: Bool?
+}
+struct CapturePhoto: Sendable {
+    let name: String
+    let compactJPEG: Data
+    let fullJPEG: Data?
+}
+struct PassoCapture: Sendable {
+    let mesh: ScanMesh
+    let originMM: [Float]
+    let part: String
+    let mode: String
+    let frames: Int
+    let skippedMotionFrames: Int
+    let cameraHeightRangeCM: [Float]?
+    let features: [ScanFeature]
+    let photos: [CapturePhoto]
+}
+enum PassoBundle {
+    enum Failure: LocalizedError {
+        case empty, tooLarge
+        var errorDescription: String? {
+            switch self {
+            case .empty: return "Нет геометрии для экспорта."
+            case .tooLarge: return "Файл слишком большой для загрузки с iPhone. Разделите деталь на несколько зон."
+            }
+        }
+    }
+    struct Manifest: Encodable {
+        let schema = "passoscan/1"
+        let devicePart: String
+        let captureMode: String
+        let units = "mm"
+        let axes = "ARKit right-handed, Y up; no calibrated vehicle axes"
+        let originWorldMM: [Float]
+        let dimensionsMM: [Float]
+        let acceptedFrames: Int
+        let skippedMotionFrames: Int
+        let cameraHeightRangeCM: [Float]?
+        let vertices: Int
+        let triangles: Int
+        let mesh = "surface.ply"
+        let photos: [String]
+        let features: [ScanFeature]
+        let warnings = [
+            "cameraHeightRangeCM is relative to scan-zone center, not sea level or car height.",
+            "Open LiDAR surface, not a watertight printable solid.",
+            "Geometry and LiDAR point locations are approximate; holes can be missing or filled.",
+            "measuredMM stores a hand-entered caliper/ruler measurement, not a LiDAR estimate.",
+            "Photo intrinsics apply to cameraImageResolution; rescale pixel coordinates to the actual file resolution.",
+            "Camera matrices are column-major in ARKit world meters. Subtract originWorldMM from world positions converted to mm."
+        ]
+    }
+    static func write(_ scan: PassoCapture, features: [ScanFeature], fullPhotos: Bool) throws -> URL {
+        let mesh = scan.mesh
+        guard let bounds = mesh.bounds, !mesh.faces.isEmpty else { throw Failure.empty }
+        let variants = scan.photos.map { p -> (String,Data) in
+            if fullPhotos, let full = p.fullJPEG { return (p.name.replacingOccurrences(of: ".jpg", with: "-full.jpg"), full) }
+            return (p.name,p.compactJPEG)
+        }
+        var entries = [("surface.ply", ply(mesh))]
+        let m = Manifest(devicePart:scan.part,captureMode:scan.mode,originWorldMM:scan.originMM,
+                         dimensionsMM:[bounds.size.x,bounds.size.y,bounds.size.z],acceptedFrames:scan.frames,skippedMotionFrames:scan.skippedMotionFrames,cameraHeightRangeCM:scan.cameraHeightRangeCM,
+                         vertices:mesh.vertices.count,triangles:mesh.faces.count,
+                         photos:scan.photos.map{$0.name}+variants.map{$0.0}.filter{$0.hasSuffix("-full.jpg")},features:features)
+        let encoder=JSONEncoder(); encoder.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
+        entries.append(("measurements.json",try encoder.encode(m)))
+        for p in scan.photos { entries.append((p.name,p.compactJPEG)) }
+        entries += variants.filter{$0.0.hasSuffix("-full.jpg")}
+        let raw=archive(entries)
+        if !fullPhotos, raw.count>4_900_000 {throw Failure.tooLarge}
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let url=dir.appendingPathComponent("PassoScan-"+String(UUID().uuidString.prefix(8))+".zip")
+        try raw.write(to:url,options:.atomic)
+        return url
+    }
+    static func ply(_ mesh: ScanMesh) -> Data {
+        let h="ply\nformat binary_little_endian 1.0\ncomment units millimetres\nelement vertex \(mesh.vertices.count)\nproperty float x\nproperty float y\nproperty float z\nelement face \(mesh.faces.count)\nproperty list uchar int vertex_indices\nproperty uchar arkit_class\nend_header\n"
+        var out=Data(h.utf8); out.reserveCapacity(out.count+12*mesh.vertices.count+14*mesh.faces.count)
+        for p in mesh.vertices {out.le(p.x.bitPattern);out.le(p.y.bitPattern);out.le(p.z.bitPattern)}
+        for f in mesh.faces {out.append(3);out.le(UInt32(f.a));out.le(UInt32(f.b));out.le(UInt32(f.c));out.append(f.classification)}
+        return out
+    }
+    private static let crcTable: [UInt32] = (0..<256).map { i in
+        var v=UInt32(i)
+        for _ in 0..<8 {v=(v & 1 != 0) ? (v >> 1) ^ 0xedb88320 : v >> 1}
+        return v
+    }
+    static func archive(_ entries: [(String, Data)]) -> Data {
+        var out=Data(), directory=Data()
+        for (name,bytes) in entries {
+            let path=Data(name.utf8), size=UInt32(bytes.count), offset=UInt32(out.count)
+            let crc = ~bytes.reduce(UInt32.max) { ($0 >> 8) ^ crcTable[Int(($0 ^ UInt32($1)) & 255)] }
+            out.le(UInt32(0x04034b50)); out.le(UInt16(20)); out.le(UInt16(0x0800)); out.le(UInt16(0))
+            out.le(UInt16(0)); out.le(UInt16(33)); out.le(crc); out.le(size); out.le(size)
+            out.le(UInt16(path.count));out.le(UInt16(0));out.append(path);out.append(bytes)
+            directory.le(UInt32(0x02014b50));directory.le(UInt16(20));directory.le(UInt16(20))
+            directory.le(UInt16(0x0800));directory.le(UInt16(0));directory.le(UInt16(0));directory.le(UInt16(33))
+            directory.le(crc);directory.le(size);directory.le(size);directory.le(UInt16(path.count))
+            directory.le(UInt16(0));directory.le(UInt16(0));directory.le(UInt16(0));directory.le(UInt16(0));directory.le(UInt32(0))
+            directory.le(offset);directory.append(path)
+        }
+        let offset=UInt32(out.count);out.append(directory)
+        out.le(UInt32(0x06054b50));out.le(UInt16(0));out.le(UInt16(0));out.le(UInt16(entries.count));out.le(UInt16(entries.count))
+        out.le(UInt32(directory.count));out.le(offset);out.le(UInt16(0))
+        return out
+    }
+}
+private extension Data {
+    mutating func le<T: FixedWidthInteger>(_ value: T) {
+        var v=value.littleEndian
+        Swift.withUnsafeBytes(of:&v){append(contentsOf:$0)}
+    }
+}
