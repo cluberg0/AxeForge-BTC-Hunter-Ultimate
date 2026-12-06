@@ -57,7 +57,8 @@ struct PreviewExportView: View {
     @State private var wire=false
     @State private var fractions=Array(repeating:0.0,count:6)
     @State private var noise=0
-    @State private var editorOpen=false
+    private enum Pane: String, CaseIterable, Hashable {case view="Вид", edit="Правка", notes="Замеры"}
+    @State private var pane:Pane = .view
     @State private var angle:ScanViewAngle = .orbit
     @State private var result:ScanMesh?
     @State private var editingMesh=true
@@ -75,77 +76,30 @@ struct PreviewExportView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:14) {
-                    ScanPreview(scene:scene,measuring:measuring,coordinateScale:sceneScale,resetToken:measureToken) { value in
-                        if let mm=value {measureText=String(format:"По сетке: %.1f мм (прибл.)",mm)}
-                        else {measureText="Нажми на вторую точку"}
-                    }
-                        .frame(height:245).background(Color.black).clipShape(RoundedRectangle(cornerRadius:14))
-                    HStack {
-                        Button("Спереди"){angle = .front}
-                        Button("Сверху"){angle = .top}
-                        Button("Вписать"){angle = .orbit;measureToken=UUID();scene=Self.makeScene(previewMesh,wire:wire,angle:angle)}
-                        Spacer()
-                        Button(measuring ? "Готово" : "Замер") {
-                            measuring.toggle();measureToken=UUID()
-                            measureText=measuring ? "Нажми на две точки сетки" : ""
+                VStack(alignment:.leading,spacing:13) {
+                    modelCard
+                    Picker("Инструменты",selection:$pane) {
+                        ForEach(Pane.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                    }.pickerStyle(.segmented)
+                    Group {
+                        switch pane {
+                        case .view: displayTools
+                        case .edit: editTools
+                        case .notes: notesTools
                         }
-                    }.font(.caption).buttonStyle(.bordered)
-                    if !measureText.isEmpty {Text(measureText).font(.caption).foregroundStyle(.yellow)}
-                    DisclosureGroup("Обрезка и очистка",isExpanded:$editorOpen) {
-                        VStack(alignment:.leading,spacing:7) {
-                            cropRow("X: слева / справа",0)
-                            cropRow("Y: снизу / сверху",2)
-                            cropRow("Z: ближе / дальше",4)
-                            Picker("Удаление обломков",selection:$noise) {
-                                Text("Выкл.").tag(0)
-                                Text("Мягко").tag(12)
-                                Text("Сильнее").tag(60)
-                            }.pickerStyle(.segmented)
-                            Button("Сбросить правку"){fractions=Array(repeating:0,count:6);noise=0}
-                            Text("Обрезка убирает фон, а очистка убирает мелкие отдельные куски. Дыры не дорисовываются.").font(.caption)
-                        }.padding(.top,8)
                     }
-                    if editingMesh {ProgressView("Обновляю сетку…")}
-                    Toggle("Рёбра сетки",isOn:$wire).onChange(of:wire) { value in
-                        scene.rootNode.childNode(withName:"mesh",recursively:true)?.geometry?.firstMaterial?.fillMode=value ? .lines:.fill
-                    }
-                    Text("\(MeshProcessor.dimensions(result?.bounds)) мм · \(result?.faces.count ?? 0) треугольников")
-                        .font(.caption.monospacedDigit())
-                    Text("Отверстия и крепления").font(.headline)
-                    Text("Точки LiDAR приблизительные. Впиши размер с линейки или штангенциркуля, если он нужен для посадки детали.").font(.caption)
-                    ForEach($features) { $feature in
-                        VStack(alignment:.leading,spacing:8) {
-                            TextField("Метка, например клипса слева",text:$feature.label)
-                                .textFieldStyle(.roundedBorder)
-                            Picker("Тип замера",selection:$feature.kind){ ForEach(kinds,id:\.self){Text($0)} }
-                            TextField("Размер вручную, мм",text:Binding(get:{
-                                measurements[feature.id] ?? ""
-                            },set:{measurements[feature.id]=$0})).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
-                            TextField("Примечание: где находится или какие точки замерены",text:$feature.notes)
-                                .textFieldStyle(.roundedBorder)
-                            if let photo=feature.photo, let data=source.photos.first(where:{$0.name==photo})?.compactJPEG,
-                               let image=UIImage(data:data) {
-                                Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:155)
-                            }
-                        }.padding(10).background(.thinMaterial,in:RoundedRectangle(cornerRadius:10))
-                    }
-                    Button {
-                        features.append(ScanFeature(id:UUID(),label:"Замер \(features.count+1)",kind:"Контрольный размер",
-                            measuredMM:nil,notes:"",pointApproxMM:nil,photo:nil,photoPixels:nil,cameraImageResolution:nil,
-                            cameraIntrinsicsColumns:nil,cameraToWorldColumnsMeters:nil,highResolutionCapture:nil))
-                    } label: { Label("Добавить ручной замер",systemImage:"plus.circle") }.disabled(features.count>=24)
-                    Toggle("Добавить фото в полном размере",isOn:$full)
-                    Text(full ? "Один ZIP, но может быть больше 5 МБ. Отправь через веб-версию." : "Один ZIP до 5 МБ для отправки с iPhone. В ZIP попадёт сетка после выбранной правки, без дополнительного упрощения.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button { export() } label:{
-                        Label(working ? "Готовлю файл…" : "Сохранить и поделиться ZIP",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)
-                    }.buttonStyle(.borderedProminent).disabled(working || editingMesh || result?.faces.isEmpty != false)
-                    if !message.isEmpty { Text(message).font(.footnote) }
-                }.padding()
-            }.navigationTitle(source.part).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Назад",action:onBack).disabled(working) } }
-        }
+                    .padding(13).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(ScanTheme.panel,in:RoundedRectangle(cornerRadius:19))
+                    .overlay {RoundedRectangle(cornerRadius:19).strokeBorder(ScanTheme.divider)}
+                }.padding(.horizontal,14).padding(.vertical,9)
+            }.background(ScanTheme.ink)
+            .navigationTitle(source.part)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {ToolbarItem(placement:.cancellationAction) {
+                Button(action:onBack) {Label("К камере",systemImage:"chevron.left")}.disabled(working)
+            }}
+            .safeAreaInset(edge:.bottom) {exportBar}
+        }.tint(ScanTheme.mint)
         .onAppear{
             features=source.features
             measurements=Dictionary(uniqueKeysWithValues:source.features.compactMap { f in
@@ -169,6 +123,94 @@ struct PreviewExportView: View {
             measureToken=UUID();scene=Self.makeScene(previewMesh,wire:wire,angle:v)
         }
         .sheet(item:$share){ShareSheet(url:$0.url)}
+    }
+    private var modelCard:some View {
+        VStack(alignment:.leading,spacing:9) {
+                    ScanPreview(scene:scene,measuring:measuring,coordinateScale:sceneScale,resetToken:measureToken) { value in
+                        if let mm=value {measureText=String(format:"По сетке: %.1f мм (прибл.)",mm)}
+                        else {measureText="Нажми на вторую точку"}
+                    }
+                        .frame(height:295).background(ScanTheme.ink).clipShape(RoundedRectangle(cornerRadius:20))
+                    HStack {
+                        Button("Спереди"){angle = .front}
+                        Button("Сверху"){angle = .top}
+                        Button("Вписать"){angle = .orbit;measureToken=UUID();scene=Self.makeScene(previewMesh,wire:wire,angle:angle)}
+                        Spacer()
+                        Button(measuring ? "Готово" : "Замер") {
+                            measuring.toggle();measureToken=UUID()
+                            measureText=measuring ? "Нажми на две точки сетки" : ""
+                        }
+                    }.font(.caption).buttonStyle(.bordered)
+                    if !measureText.isEmpty {Text(measureText).font(.caption).foregroundStyle(ScanTheme.mint)}
+        }.padding(10)
+        .background(ScanTheme.panel,in:RoundedRectangle(cornerRadius:22))
+        .overlay {RoundedRectangle(cornerRadius:22).strokeBorder(ScanTheme.divider)}
+    }
+    private var displayTools:some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("Габариты сетки").font(.caption).foregroundStyle(ScanTheme.muted)
+            Text("\(MeshProcessor.dimensions(result?.bounds)) мм").font(.title3.bold().monospacedDigit())
+            Text("\(result?.faces.count ?? 0) треугольников · \(source.photos.count) фото")
+                .font(.caption).foregroundStyle(ScanTheme.muted)
+            Toggle("Показать рёбра сетки",isOn:$wire).onChange(of:wire) { value in
+                scene.rootNode.childNode(withName:"mesh",recursively:true)?.geometry?.firstMaterial?.fillMode=value ? .lines:.fill
+            }
+            Toggle("Добавить крупные фото в ZIP",isOn:$full)
+            Text(full ? "ZIP может быть больше 5 МБ." : "Обычный ZIP рассчитан на отправку с iPhone.")
+                .font(.caption).foregroundStyle(ScanTheme.muted)
+        }
+    }
+    private var editTools:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("Обрезка и очистка").font(.headline)
+            cropRow("X: слева / справа",0)
+            cropRow("Y: снизу / сверху",2)
+            cropRow("Z: ближе / дальше",4)
+            Text("Удаление отдельных обломков").font(.caption).foregroundStyle(ScanTheme.muted)
+            Picker("Очистка",selection:$noise) {
+                Text("Выкл.").tag(0); Text("Мягко").tag(12); Text("Сильнее").tag(60)
+            }.pickerStyle(.segmented)
+            Button("Сбросить правку"){fractions=Array(repeating:0,count:6);noise=0}
+            if editingMesh {ProgressView("Обновляю сетку…")}
+        }
+    }
+    private var notesTools:some View {
+        VStack(alignment:.leading,spacing:10) {
+                    Text("Фото и точные размеры").font(.headline)
+                    Text("Точки LiDAR приблизительные. Впиши размер с линейки или штангенциркуля, если он нужен для посадки детали.").font(.caption)
+                    ForEach($features) { $feature in
+                        VStack(alignment:.leading,spacing:8) {
+                            TextField("Метка, например клипса слева",text:$feature.label)
+                                .textFieldStyle(.roundedBorder)
+                            Picker("Тип замера",selection:$feature.kind){ ForEach(kinds,id:\.self){Text($0)} }
+                            TextField("Размер вручную, мм",text:Binding(get:{
+                                measurements[feature.id] ?? ""
+                            },set:{measurements[feature.id]=$0})).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                            TextField("Примечание: где находится или какие точки замерены",text:$feature.notes)
+                                .textFieldStyle(.roundedBorder)
+                            if let photo=feature.photo, let data=source.photos.first(where:{$0.name==photo})?.compactJPEG,
+                               let image=UIImage(data:data) {
+                                Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:155)
+                            }
+                        }.padding(12).background(ScanTheme.ink,in:RoundedRectangle(cornerRadius:14))
+                    }
+                    Button {
+                        features.append(ScanFeature(id:UUID(),label:"Замер \(features.count+1)",kind:"Контрольный размер",
+                            measuredMM:nil,notes:"",pointApproxMM:nil,photo:nil,photoPixels:nil,cameraImageResolution:nil,
+                            cameraIntrinsicsColumns:nil,cameraToWorldColumnsMeters:nil,highResolutionCapture:nil))
+                    } label: { Label("Добавить ручной замер",systemImage:"plus.circle") }.disabled(features.count>=24)
+        }
+    }
+    private var exportBar:some View {
+        VStack(spacing:5) {
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.orange) }
+            Button {export()} label:{
+                Label(working ? "Готовлю файл…" : "Поделиться ZIP",systemImage:"square.and.arrow.up")
+                    .font(.headline).frame(maxWidth:.infinity,minHeight:49)
+                    .foregroundStyle(ScanTheme.ink)
+                    .background(ScanTheme.mint,in:RoundedRectangle(cornerRadius:15))
+            }.buttonStyle(.plain).disabled(working || editingMesh || result?.faces.isEmpty != false)
+        }.padding(.horizontal,14).padding(.vertical,8).background(ScanTheme.ink)
     }
     @State private var previewMesh=ScanMesh()
     private var editKey:[Int] {fractions.map{Int(($0*100).rounded())}+[noise]}
@@ -223,7 +265,7 @@ struct PreviewExportView: View {
         let ids=mesh.faces.flatMap{$0.indices.map{Int32($0)}}
         let element=SCNGeometryElement(indices:ids,primitiveType:.triangles)
         let geometry=SCNGeometry(sources:[SCNGeometrySource(vertices:vertices),SCNGeometrySource(normals:normals)],elements:[element])
-        let material=SCNMaterial(); material.diffuse.contents=UIColor.systemTeal; material.isDoubleSided=true; material.fillMode=wire ? .lines:.fill; geometry.materials=[material]
+        let material=SCNMaterial(); material.diffuse.contents=UIColor(red:0.43,green:0.82,blue:0.61,alpha:1); material.isDoubleSided=true; material.fillMode=wire ? .lines:.fill; geometry.materials=[material]
         let node=SCNNode(geometry:geometry); node.name="mesh"; scene.rootNode.addChildNode(node)
         let camera=SCNNode(); camera.name="camera";camera.camera=SCNCamera()
         camera.camera?.zNear=0.01; camera.camera?.zFar=100
