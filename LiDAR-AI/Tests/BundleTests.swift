@@ -2,6 +2,16 @@ import Foundation
 
 @main struct BundleTests {
     static func main() throws {
+        let crop=TabletopCrop(surface:SIMD3<Float>(0,0.10,0.6),forward:SIMD3<Float>(0,0,1),
+                              tableY:0,width:0.123,depth:0.099,height:0.199)
+        precondition(crop.contains(SIMD3(0.06,0.20,0.65)))
+        precondition(!crop.contains(SIMD3(0,0.001,0.63)))
+        precondition(!crop.contains(SIMD3(0.4,0.14,0.64)))
+        precondition(!crop.contains(SIMD3(0,0.14,0.9)))
+        precondition(!crop.contains(SIMD3(0,0.4,0.65)))
+        let rotated=TabletopCrop(surface:SIMD3<Float>(0,0.10,0),forward:SIMD3<Float>(1,0,1),
+                                 tableY:0,width:0.123,depth:0.099,height:0.199)
+        precondition(rotated.contains(rotated.center) && rotated.bounds.contains(rotated.center))
         let mesh=ScanMesh(vertices:[SIMD3<Float>(0,0,0),SIMD3<Float>(100,0,0),SIMD3<Float>(0,50,0)],
                           normals:[],faces:[Triangle(a:0,b:1,c:2,classification:0)])
         let feature=ScanFeature(id:UUID(),label:"Клипса",kind:"Отверстие",measuredMM:8.3,notes:"штангенциркуль",

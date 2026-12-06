@@ -79,7 +79,14 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var captureFrames=0
     @Published private(set) var hint="Запустите камеру и наведите прицел на объект."
     @Published var part = "Передний бампер"
-    @Published var detail = false
+    @Published var mode: PassoScanMode = .overview
+    @Published private(set) var tableY: Float?
+    @Published var objectPreset = true
+    @Published var objectWidth = 0.20
+    @Published var objectDepth = 0.20
+    @Published var objectHeight = 0.25
+    var detail: Bool { mode != .overview }
+    private var tabletopCrop: TabletopCrop?
     @Published private(set) var photoBusy = false
     @Published private(set) var relativeHeightCM: Int?
     @Published private(set) var motionWarning=false
@@ -156,7 +163,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     }
     func pause() { running=false; view?.session.pause(); motion.stopDeviceMotionUpdates(); motionWarning=false; tracking="Пауза" }
     private func clearCapture() {
-        region=nil; hasBox=false; outline?.removeFromParent(); outline=nil
+        region=nil; tabletopCrop=nil; tableY=nil; hasBox=false; outline?.removeFromParent(); outline=nil
         overlay?.removeFromParent(); overlay=nil; overlayModel=nil
         fusion=DepthFusion(spacing:detail ? 0.003 : 0.007)
         previousDirection=nil; skippedMotionFrames=0; cameraHeightRange=nil; relativeHeightCM=nil; motionWarning=false
@@ -186,6 +193,43 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
             let z=ptr[y*stride+x]; if z.isFinite,z>=0.15,z<=2.0 { values.append(z) }
         }}
         guard values.count>=12 else {return nil}; values.sort(); return values[values.count/2]
+    }
+    private static func viewCenter(_ frame:ARFrame, depth:Float)->SIMD3<Float> {
+        let k=frame.camera.intrinsics, r=frame.camera.imageResolution
+        let x=(Float(r.width)/2-k.columns.2.x)*depth/k.columns.0.x
+        let y = -(Float(r.height)/2-k.columns.2.y)*depth/k.columns.1.y
+        let p=frame.camera.transform*SIMD4(x,y,-depth,1)
+        return SIMD3(p.x,p.y,p.z)
+    }
+    func clearTable() { tableY=nil; error=nil }
+    func beginTabletop() {
+        guard running,let frame=view?.session.currentFrame else {error="Запустите камеру.";return}
+        guard case .normal=frame.camera.trackingState,let depth=Self.centerDepth(frame) else {
+            error="Дождитесь трекинга и наведитесь на хорошо освещённое место.";return
+        }
+        let d=Self.viewCenter(frame,depth:depth)
+        guard let floor=tableY else {
+            tableY=d.y;error=nil
+            hint="Стол отмечен. Теперь наведись на середину передней стенки предмета, не сверху."
+            return
+        }
+        let width=Float(objectPreset ? 0.123 : objectWidth)
+        let frontBack=Float(objectPreset ? 0.099 : objectDepth)
+        let height=Float(objectPreset ? 0.199 : objectHeight)
+        guard d.y-floor>0.025,d.y-floor<height+0.045 else {
+            error="Прицел не попал в предмет. Наведись на середину боковой стенки либо отметь стол заново.";return
+        }
+        let t=frame.camera.transform.columns.2
+        let f=SIMD3<Float>(-t.x,0,-t.z)
+        guard MeshProcessor.length2(f)>0.25 else { error="Снимай сбоку, а не строго сверху.";return }
+        let crop=TabletopCrop(surface:d,forward:f,tableY:floor,width:width,depth:frontBack,height:height)
+        clearCapture()
+        tabletopCrop=crop;tableY=floor
+        let b=crop.bounds
+        region=b;hasBox=true;error=nil
+        drawBox(center:b.center,size:b.size)
+        hint="Обойди предмет. Точки у столешницы и вне рамки отсекаются."
+        refresh(frame,force:true)
     }
     func setBox() {
         guard running,let frame=view?.session.currentFrame else {error="Запустите камеру.";return}
@@ -290,7 +334,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
             if let c=confidence,cw==w,ch==h,c[y*cs+x]<1 {continue}
             let camera=SIMD4((Float(x)-cx)*z/fx,-(Float(y)-cy)*z/fy,-z,1)
             let q=t*camera,p=SIMD3(q.x,q.y,q.z)
-            if box.contains(p) {samples[j*cols+i]=DepthSample(point:p,depth:z)}
+            if box.contains(p), tabletopCrop?.contains(p) ?? true {samples[j*cols+i]=DepthSample(point:p,depth:z)}
         }}
         var accepted=0
         func label(_ a:DepthSample,_ b:DepthSample,_ c:DepthSample)->UInt8 {
@@ -411,8 +455,9 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
                                cameraIntrinsicsColumns:f.cameraIntrinsicsColumns,cameraToWorldColumnsMeters:f.cameraToWorldColumnsMeters,
                                highResolutionCapture:f.highResolutionCapture)
         }
-        return PassoCapture(mesh:raw.centeredMM(),originMM:[p.x,p.y,p.z],part:part,
-                            mode:detail ? "detail" : "overview",frames:captureFrames,skippedMotionFrames:skippedMotionFrames,
+        let name=mode == .tabletop ? (objectPreset ? "Яндекс Станция 2" : "Предмет на столе") : part
+        return PassoCapture(mesh:raw.centeredMM(),originMM:[p.x,p.y,p.z],part:name,
+                            mode:mode.rawValue,frames:captureFrames,skippedMotionFrames:skippedMotionFrames,
                             cameraHeightRangeCM:cameraHeightRange.map{[$0.lowerBound,$0.upperBound]},
                             features:aligned,photos:photos)
     }

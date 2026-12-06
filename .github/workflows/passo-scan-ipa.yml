@@ -31,13 +31,13 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/LiDARAI.app dist/Payload/
           test -f dist/Payload/LiDARAI.app/LiDARAI
           cd dist
-          zip -qry PassoScan-v3-unsigned.ipa Payload
-          unzip -t PassoScan-v3-unsigned.ipa
-          shasum -a 256 PassoScan-v3-unsigned.ipa > SHA256SUMS.txt
+          zip -qry PassoScan-v3.1-unsigned.ipa Payload
+          unzip -t PassoScan-v3.1-unsigned.ipa
+          shasum -a 256 PassoScan-v3.1-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PassoScan-v3-unsigned
+          name: PassoScan-v3.1-unsigned
           path: |
-            LiDAR-AI/dist/PassoScan-v3-unsigned.ipa
+            LiDAR-AI/dist/PassoScan-v3.1-unsigned.ipa
             LiDAR-AI/dist/SHA256SUMS.txt
           if-no-files-found: error

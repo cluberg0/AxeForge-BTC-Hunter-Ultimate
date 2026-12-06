@@ -69,17 +69,44 @@ struct ScannerView: View {
                             Label(manager.photoBusy ? "Сохранение кадра…" : "Фото крепления · \(manager.features.count)/6",systemImage:"camera.viewfinder").frame(maxWidth:.infinity)
                         }.buttonStyle(.bordered).disabled(!manager.running || manager.motionWarning || manager.photoBusy || manager.features.count>=6)
                     } else {
-                        Picker("Деталь",selection:$manager.part) {
-                            ForEach(["Передний бампер","Левый порог","Правый порог","Задний бампер","Другая деталь"],id:\.self){Text($0)}
-                        }.font(.subheadline)
-                        Picker("Режим",selection:$manager.detail) {Text("Общий").tag(false);Text("Крепления").tag(true)}.pickerStyle(.segmented)
-                            .onChange(of:manager.detail){ manager.boxSize=$0 ? 0.35 : 1.2 }
-                        HStack {Text("Размер рамки");Spacer();Text(String(format:"%.0f см",manager.boxSize*100)).monospacedDigit()}.font(.caption)
-                        Slider(value:$manager.boxSize,in:(manager.detail ? 0.15...0.85 : 0.55...2.40),step:0.05).tint(.cyan)
+                        Picker("Режим",selection:$manager.mode) {
+                            Text("Бампер").tag(PassoScanMode.overview)
+                            Text("Крепления").tag(PassoScanMode.detail)
+                            Text("На столе").tag(PassoScanMode.tabletop)
+                        }.pickerStyle(.segmented).onChange(of:manager.mode){ mode in
+                            manager.boxSize=mode == .overview ? 1.2 : 0.35
+                            manager.clearTable()
+                        }
+                        if manager.mode == .tabletop {
+                            Toggle("Размеры Станции 2",isOn:$manager.objectPreset)
+                            if !manager.objectPreset {
+                                sizeRow("Ширина",value:$manager.objectWidth)
+                                sizeRow("Глубина",value:$manager.objectDepth)
+                                sizeRow("Высота",value:$manager.objectHeight)
+                            }
+                            Text(manager.tableY == nil ? "Наведи крестик на свободный стол рядом с предметом." :
+                                    "Подними крестик на середину передней стенки предмета. Сканируй сбоку.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if manager.tableY != nil {
+                                Button("Отметить стол заново"){manager.clearTable()}.font(.caption)
+                            }
+                        } else {
+                            Picker("Деталь",selection:$manager.part) {
+                                ForEach(["Передний бампер","Левый порог","Правый порог","Задний бампер","Другая деталь"],id:\.self){Text($0)}
+                            }.font(.subheadline)
+                            HStack {Text("Размер рамки");Spacer();Text(String(format:"%.0f см",manager.boxSize*100)).monospacedDigit()}.font(.caption)
+                            Slider(value:$manager.boxSize,in:(manager.detail ? 0.15...0.85 : 0.55...2.40),step:0.05).tint(.cyan)
+                        }
                     }
                     if !manager.hasBox {
-                        Button{ if manager.running {manager.setBox()}else{manager.start()} }label:{
-                            Label(manager.running ? "Сканировать объект":"Запустить камеру",systemImage:"viewfinder").frame(maxWidth:.infinity).padding(.vertical,5)
+                        Button{
+                            if !manager.running {manager.start()}
+                            else if manager.mode == .tabletop {manager.beginTabletop()}
+                            else {manager.setBox()}
+                        }label:{
+                            let title = !manager.running ? "Запустить камеру" :
+                                manager.mode == .tabletop && manager.tableY == nil ? "Отметить стол" : "Сканировать объект"
+                            Label(title,systemImage:"viewfinder").frame(maxWidth:.infinity).padding(.vertical,5)
                         }.buttonStyle(.borderedProminent).tint(.teal)
                     } else {
                         HStack {
@@ -111,6 +138,12 @@ struct ScannerView: View {
                 }.navigationTitle("Настройки сканера").toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){showSettings=false}}}
             }
         }
+    }
+    private func sizeRow(_ title:String,value:Binding<Double>)->some View {
+        HStack {
+            Text(title); Slider(value:value,in:0.08...0.55,step:0.01)
+            Text(String(format:"%.0f см",value.wrappedValue*100)).monospacedDigit()
+        }.font(.caption)
     }
     private func sectorRow(_ offset:Int)->some View {
         HStack(spacing:3) {ForEach(0..<12,id:\.self){i in RoundedRectangle(cornerRadius:2).fill(manager.sectors[i+offset] ? Color.cyan:Color.white.opacity(0.13)).frame(height:10)}}

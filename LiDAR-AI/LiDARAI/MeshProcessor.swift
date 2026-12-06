@@ -261,3 +261,36 @@ private extension Data {
         Swift.withUnsafeBytes(of:&v){append(contentsOf:$0)}
     }
 }
+
+enum PassoScanMode: String, Hashable {
+    case overview, detail, tabletop
+}
+
+// A gravity-aligned region anchored to an explicitly selected support surface.
+struct TabletopCrop {
+    let center: SIMD3<Float>
+    let front: SIMD3<Float>
+    let halfWidth: Float
+    let halfDepth: Float
+    let floor: Float
+    let ceiling: Float
+    init(surface: SIMD3<Float>, forward: SIMD3<Float>, tableY: Float, width: Float, depth: Float, height: Float) {
+        let axis=MeshProcessor.normalized(SIMD3<Float>(forward.x,0,forward.z))
+        front=MeshProcessor.length2(axis)>0.5 ? axis : SIMD3<Float>(0,0,1)
+        center=SIMD3<Float>(surface.x,tableY+height/2,surface.z)+front*(depth/2)
+        halfWidth=width/2+0.025
+        halfDepth=depth/2+0.025
+        floor=tableY+0.010
+        ceiling=tableY+height+0.035
+    }
+    func contains(_ p:SIMD3<Float>) -> Bool {
+        guard p.y>=floor,p.y<=ceiling else{return false}
+        let dx=p.x-center.x,dz=p.z-center.z
+        return abs(dx*front.z-dz*front.x)<=halfWidth && abs(dx*front.x+dz*front.z)<=halfDepth
+    }
+    var bounds:Bounds {
+        let x=abs(front.z)*halfWidth+abs(front.x)*halfDepth
+        let z=abs(front.x)*halfWidth+abs(front.z)*halfDepth
+        return Bounds(min:SIMD3(center.x-x,floor,center.z-z),max:SIMD3(center.x+x,ceiling,center.z+z))
+    }
+}
