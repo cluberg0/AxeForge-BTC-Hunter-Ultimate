@@ -2,6 +2,11 @@ import Foundation
 
 @main struct BundleTests {
     static func main() throws {
+        precondition(MeshProcessor.visibleDepth(saved:0.54,live:0.52))
+        precondition(!MeshProcessor.visibleDepth(saved:0.54,live:0.29))
+        precondition(!MeshProcessor.visibleDepth(saved:0.54,live:.nan))
+        precondition(!MeshProcessor.visibleDepth(saved:0.54,live:0))
+
         let crop=TabletopCrop(surface:SIMD3<Float>(0,0.10,0.6),forward:SIMD3<Float>(0,0,1),
                               tableY:0,width:0.123,depth:0.099,height:0.199)
         precondition(crop.contains(SIMD3(0.06,0.20,0.65)))

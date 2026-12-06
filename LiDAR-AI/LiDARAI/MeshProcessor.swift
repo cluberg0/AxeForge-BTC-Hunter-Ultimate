@@ -60,6 +60,9 @@ private struct FaceKey: Hashable {
 }
 private struct Accum { var p=SIMD3<Float>.zero; var n=SIMD3<Float>.zero; var count:Float=0 }
 enum MeshProcessor {
+    static func visibleDepth(saved:Float,live:Float)->Bool {
+        saved.isFinite && live.isFinite && live>0 && saved>0 && abs(saved-live)<0.040
+    }
     static func cross(_ a:SIMD3<Float>,_ b:SIMD3<Float>) -> SIMD3<Float> {
         SIMD3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)
     }

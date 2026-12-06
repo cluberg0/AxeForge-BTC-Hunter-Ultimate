@@ -95,7 +95,8 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     @Published var distance: Double=0.65
     @Published var autoDepth=true
     @Published var omitRoom=true
-    @Published var showOverlay=true { didSet { overlay?.isEnabled=showOverlay } }
+    @Published var showOverlay=true
+    @Published private(set) var screenDots:[CGPoint]=[]
     var coverage:Int { Int((Double(sectors.filter{$0}.count)/24.0*100).rounded()) }
     let supported=ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     weak var view: ARView?
@@ -109,8 +110,6 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     private var previousDirection: SIMD3<Float>?
     private var highResFormat = false
     private var outline: AnchorEntity?
-    private var overlay: AnchorEntity?
-    private var overlayModel: ModelEntity?
     private var fusion=DepthFusion(spacing:0.006)
     private var sectorHits=Array(repeating:0,count:24)
     private var sectorLastPosition=[Int:SIMD3<Float>]()
@@ -164,7 +163,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     func pause() { running=false; view?.session.pause(); motion.stopDeviceMotionUpdates(); motionWarning=false; tracking="Пауза" }
     private func clearCapture() {
         region=nil; tabletopCrop=nil; tableY=nil; hasBox=false; outline?.removeFromParent(); outline=nil
-        overlay?.removeFromParent(); overlay=nil; overlayModel=nil
+        screenDots.removeAll()
         fusion=DepthFusion(spacing:detail ? 0.003 : 0.007)
         previousDirection=nil; skippedMotionFrames=0; cameraHeightRange=nil; relativeHeightCM=nil; motionWarning=false
         photoBusy=false; captureGeneration=UUID(); photos.removeAll(); features.removeAll()
@@ -260,11 +259,15 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
             let e=ModelEntity(mesh:.generateBox(size:dims),materials:[mat]);e.position=p;anchor.addChild(e)
         }}}
         ar.scene.addAnchor(anchor); outline=anchor
-        let captured=AnchorEntity(world:SIMD3<Float>.zero); ar.scene.addAnchor(captured); overlay=captured
-        captured.isEnabled=showOverlay
     }
     func session(_ session:ARSession,didUpdate frame:ARFrame) {
-        guard running, frame.timestamp-lastTime>0.35 else {return}
+        guard running else{return}
+        if hasBox && showOverlay && frame.timestamp-lastRender>=0.12 {
+            lastRender=frame.timestamp
+            if case .normal=frame.camera.trackingState {projectVisibleCoverage(frame)}
+            else {screenDots=[]}
+        }
+        guard frame.timestamp-lastTime>0.35 else {return}
         lastTime=frame.timestamp
         depthDistance=Self.centerDepth(frame)
         switch frame.camera.trackingState {
@@ -354,10 +357,10 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         if accepted>=20 {
             lastPose=position; previousDirection=direction; captureFrames+=1
             updateCoverage(position,center:box.center)
-            hint=coverage>=85 ? "Почти все ракурсы пройдены. Проверьте пропуски сетки." : "Обходите объект. Бирюзовое покрытие — сохранённые треугольники."
+            hint=coverage>=85 ? "Проверь места без точек с другого угла." : "Зелёные точки — уже снятая поверхность."
         } else { hint="Мало глубины в рамке. Подойдите ближе или измените угол." }
         if fusion.mesh.faces.count>=160000 || fusion.mesh.vertices.count>=85000 { hint="Лимит памяти скана достигнут. Завершите скан." }
-        if force || frame.timestamp-lastRender>0.6 { render();lastRender=frame.timestamp }
+
     }
     private func updateCoverage(_ p:SIMD3<Float>,center:SIMD3<Float>) {
         let v=p-center,flat=sqrt(v.x*v.x+v.z*v.z)
@@ -371,24 +374,36 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         sectorLastPosition[index]=p;sectorHits[index]+=1
         if sectorHits[index]>=2 && !sectors[index] {var s=sectors;s[index]=true;sectors=s}
     }
-    private func render() {
-        guard let overlay=overlay,!fusion.mesh.faces.isEmpty else {return}
-        let m=fusion.mesh, step=max(1,(m.faces.count+34999)/35000)
-        var indices=[UInt32]();indices.reserveCapacity(min(m.faces.count,35000)*3)
-        for i in stride(from:0,to:m.faces.count,by:step) {
-            let f=m.faces[i];indices += [UInt32(f.a),UInt32(f.b),UInt32(f.c)]
+    private func projectVisibleCoverage(_ frame:ARFrame) {
+        guard let ar=view, ar.bounds.width>0,ar.bounds.height>0,
+              let map=frame.sceneDepth?.depthMap, !fusion.mesh.vertices.isEmpty,
+              CVPixelBufferGetPixelFormatType(map)==kCVPixelFormatType_DepthFloat32
+        else {screenDots=[];return}
+        CVPixelBufferLockBaseAddress(map,.readOnly)
+        defer {CVPixelBufferUnlockBaseAddress(map,.readOnly)}
+        guard let p=CVPixelBufferGetBaseAddress(map)?.assumingMemoryBound(to:Float.self) else {screenDots=[];return}
+        let w=CVPixelBufferGetWidth(map),h=CVPixelBufferGetHeight(map), stride=CVPixelBufferGetBytesPerRow(map)/4
+        let k=frame.camera.intrinsics, res=frame.camera.imageResolution
+        guard res.width>0,res.height>0 else {screenDots=[];return}
+        let sx=Float(w)/Float(res.width),sy=Float(h)/Float(res.height)
+        let cam=simd_inverse(frame.camera.transform)
+        let transform=frame.displayTransform(for:ar.window?.windowScene?.interfaceOrientation ?? .portrait,viewportSize:ar.bounds.size)
+        let vertices=fusion.mesh.vertices, step=max(1,vertices.count/3600)
+        var occupied=Set<Int>(), newDots=[CGPoint]()
+        for i in Swift.stride(from:0,to:vertices.count,by:step) {
+            let v=vertices[i], c=cam*SIMD4(v.x,v.y,v.z,1), z = -c.z
+            guard z.isFinite,z>0.10,z<2.1 else {continue}
+            let x=(k.columns.0.x*c.x/z+k.columns.2.x)*sx
+            let y=(k.columns.2.y-k.columns.1.y*c.y/z)*sy
+            guard x>=0,y>=0,x<Float(w),y<Float(h) else{continue}
+            let visible=p[Int(y)*stride+Int(x)]
+            guard MeshProcessor.visibleDepth(saved:z,live:visible) else {continue}
+            let q=CGPoint(x:CGFloat(x)/CGFloat(w),y:CGFloat(y)/CGFloat(h)).applying(transform)
+            guard q.x>=0,q.x<1,q.y>=0,q.y<1 else{continue}
+            let key=Int(q.y*ar.bounds.height/14)*4096+Int(q.x*ar.bounds.width/14)
+            if occupied.insert(key).inserted {newDots.append(q)}
         }
-        var descriptor=MeshDescriptor(name:"CapturedSurface")
-        descriptor.positions=MeshBuffers.Positions(m.vertices)
-        descriptor.normals=MeshBuffers.Normals(m.normals)
-        descriptor.primitives = .triangles(indices)
-        do {
-            let resource=try MeshResource.generate(from:[descriptor])
-            var material=UnlitMaterial(color:UIColor.systemTeal.withAlphaComponent(0.72))
-            if #available(iOS 18.0, *) { material.faceCulling = .none }
-            if let model=overlayModel {model.model=ModelComponent(mesh:resource,materials:[material])}
-            else {let model=ModelEntity(mesh:resource,materials:[material]);overlay.addChild(model);overlayModel=model}
-        } catch {hint="Не удалось показать сетку: \(error.localizedDescription)"}
+        screenDots=newDots
     }
     func captureFeature() {
         guard running, hasBox, !motionWarning, !photoBusy, let ar=view, let frame=ar.session.currentFrame else { return }

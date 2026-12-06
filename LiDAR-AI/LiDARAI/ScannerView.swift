@@ -14,6 +14,18 @@ struct ScannerView: View {
     var body:some View {
         ZStack {
             if manager.supported { ARSurface(manager:manager).ignoresSafeArea() } else {Color.black.ignoresSafeArea()}
+            if manager.hasBox && manager.showOverlay {
+                Canvas { context,size in
+                    var halo=Path(), dots=Path()
+                    for p in manager.screenDots {
+                        let x=p.x*size.width,y=p.y*size.height
+                        halo.addEllipse(in:CGRect(x:x-3.4,y:y-3.4,width:6.8,height:6.8))
+                        dots.addEllipse(in:CGRect(x:x-2.1,y:y-2.1,width:4.2,height:4.2))
+                    }
+                    context.fill(halo,with:.color(.black.opacity(0.72)))
+                    context.fill(dots,with:.color(Color(red:0.45,green:1,blue:0.42).opacity(0.92)))
+                }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            }
             if manager.running {
                 ZStack {
                     if !manager.hasBox { RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.9),style:StrokeStyle(lineWidth:1.5,dash:[10,5])).frame(width:122,height:122) }
@@ -28,31 +40,20 @@ struct ScannerView: View {
                         Text(manager.tracking).font(.caption).foregroundStyle(manager.running ? .green:.secondary)
                         Button{showSettings=true}label:{Image(systemName:"slider.horizontal.3").font(.title3)}.buttonStyle(.plain)
                     }
-                    HStack(alignment:.center) {
-                        ZStack {
-                            Circle().stroke(.white.opacity(0.15),lineWidth:6)
-                            Circle().trim(from:0,to:Double(manager.coverage)/100).stroke(.cyan,style:StrokeStyle(lineWidth:6,lineCap:.round)).rotationEffect(.degrees(-90))
-                            Text("\(manager.coverage)%").font(.system(size:20,weight:.bold,design:.monospaced))
-                        }.frame(width:62,height:62)
-                        VStack(alignment:.leading,spacing:4) {
-                            Text("Покрытие ракурсов").font(.subheadline.weight(.semibold))
-                            Text("\(manager.sectors.filter{$0}.count) из 24 направлений").font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing:4) {Text("Верх").frame(width:38,alignment:.leading);sectorRow(12)}
-                            HStack(spacing:4) {Text("Бока").frame(width:38,alignment:.leading);sectorRow(0)}
-                        }
-                        Spacer(minLength:0)
-                    }
-                    ProgressView(value:Double(manager.coverage),total:100).tint(.cyan)
-                    HStack {
-                        Label("\(manager.faceCount)",systemImage:"triangle").font(.subheadline.monospacedDigit())
-                        Spacer()
-                        Label("\(manager.vertexCount)",systemImage:"point.3.connected.trianglepath.dotted").font(.subheadline.monospacedDigit())
-                        Spacer()
-                        Text(manager.depthDistance.map{String(format:"%.0f см",Double($0)*100)} ?? "— см").font(.subheadline.monospacedDigit())
+                    if manager.hasBox {
+                        HStack {
+                            Label("\(manager.sectors.filter{$0}.count)/24 ракурсов",systemImage:"circle.dotted")
+                            Spacer()
+                            Text(manager.depthDistance.map{String(format:"%.0f см",Double($0)*100)} ?? "— см")
+                        }.font(.caption.monospacedDigit())
+                        ProgressView(value:Double(manager.coverage),total:100).tint(.green)
                     }
                     if let h=manager.relativeHeightCM { Text("Высота камеры от центра зоны: \(h) см").font(.caption2) }
                     if manager.motionWarning {Label("Медленнее",systemImage:"hand.raised").font(.caption).foregroundStyle(.orange)}
-                    Text("Процент приблизительный. Бирюзовый цвет показывает собранную сетку, не точность.").font(.caption2).foregroundStyle(.secondary)
+                    if manager.hasBox && manager.showOverlay {
+                        Text(manager.screenDots.isEmpty ? "Здесь пока не видно снятых точек" : "Зелёные точки: уже снятая поверхность")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }.padding(14).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:20))
                 Spacer()
                 if !manager.supported {Text("Нужен iPhone / iPad с LiDAR.").padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}
@@ -144,9 +145,5 @@ struct ScannerView: View {
             Text(title); Slider(value:value,in:0.08...0.55,step:0.01)
             Text(String(format:"%.0f см",value.wrappedValue*100)).monospacedDigit()
         }.font(.caption)
-    }
-    private func sectorRow(_ offset:Int)->some View {
-        HStack(spacing:3) {ForEach(0..<12,id:\.self){i in RoundedRectangle(cornerRadius:2).fill(manager.sectors[i+offset] ? Color.cyan:Color.white.opacity(0.13)).frame(height:10)}}
-        .font(.caption2)
     }
 }

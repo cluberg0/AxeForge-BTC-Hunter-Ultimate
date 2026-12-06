@@ -8,8 +8,8 @@
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>3.1</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>3.2</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSMotionUsageDescription</key><string>Датчики движения помогают отбрасывать кадры при резком движении телефона.</string>
 <key>NSCameraUsageDescription</key><string>Камера и LiDAR нужны для построения 3D-сетки объекта.</string>
