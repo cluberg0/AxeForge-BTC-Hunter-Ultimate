@@ -79,7 +79,11 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var captureFrames=0
     @Published private(set) var hint="Запустите камеру и наведите прицел на объект."
     @Published var part = "Передний бампер"
-    @Published var mode: PassoScanMode = .overview
+    @Published var mode: PassoScanMode = .object
+    @Published var objectName = ""
+    @Published var autoPhotos=false
+    private var lastAutoPhotoTime:TimeInterval = -10
+    private var lastAutoPhotoPosition:SIMD3<Float>?
     @Published private(set) var tableY: Float?
     @Published var objectPreset = true
     @Published var objectWidth = 0.20
@@ -165,7 +169,7 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         region=nil; tabletopCrop=nil; tableY=nil; hasBox=false; outline?.removeFromParent(); outline=nil
         screenDots.removeAll()
         fusion=DepthFusion(spacing:detail ? 0.003 : 0.007)
-        previousDirection=nil; skippedMotionFrames=0; cameraHeightRange=nil; relativeHeightCM=nil; motionWarning=false
+        previousDirection=nil;lastAutoPhotoTime = -10;lastAutoPhotoPosition=nil; skippedMotionFrames=0; cameraHeightRange=nil; relativeHeightCM=nil; motionWarning=false
         photoBusy=false; captureGeneration=UUID(); photos.removeAll(); features.removeAll()
         labels.removeAll(); sectors=Array(repeating:false,count:24)
         sectorHits=Array(repeating:0,count:24); sectorLastPosition.removeAll()
@@ -236,6 +240,12 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         let t=frame.camera.transform
         let origin=Self.cameraPosition(frame)
         let forward = -SIMD3(t.columns.2.x,t.columns.2.y,t.columns.2.z)
+        let cropFloor=tableY
+        if mode == .object {
+            guard let depth=Self.centerDepth(frame) else {error="Не вижу глубину в центре рамки. Наведи крестик на переднюю сторону предмета.";return}
+            beginObject(frame,depth:depth,floor:cropFloor,forward:forward)
+            return
+        }
         let z:Float
         if autoDepth {
             guard let d=Self.centerDepth(frame) else {error="LiDAR не видит поверхность. Подойдите на 20–100 см, наведитесь и попробуйте снова.";return}
@@ -248,6 +258,77 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         drawBox(center:center,size:half*2)
         hint="Обходите объект по кругу, затем снимите его сверху."
         refresh(frame,force:true)
+    }
+    private func beginObject(_ frame:ARFrame,depth:Float,floor:Float?,forward:SIMD3<Float>) {
+        let surface=Self.viewCenter(frame,depth:depth)
+        let sensed=Self.seedBounds(frame,depth:depth,floor:floor)
+        let size=sensed?.size ?? SIMD3<Float>(repeating:max(0.12,min(0.42,depth*0.40)))
+        let width=max(0.11,min(0.95,max(size.x,size.z)))
+        let height=max(0.11,min(1.20,size.y))
+        let horizontal=MeshProcessor.normalized(SIMD3<Float>(forward.x,0,forward.z))
+        let center=sensed?.center ?? surface
+        let mid=SIMD3<Float>(center.x,surface.y,center.z)
+        clearCapture()
+        if let floor=floor {
+            let h=max(height,min(1.2,center.y-floor+height/2))
+            let crop=TabletopCrop(surface:mid,forward:horizontal,tableY:floor,width:width+0.05,depth:width+0.03,height:h+0.04)
+            tabletopCrop=crop;tableY=floor;region=crop.bounds
+        } else {
+            let aim=simd_length(horizontal)>0.5 ? horizontal : forward
+            let shift=aim*min(0.13,width*0.34)
+            let center=center+shift
+            let half=SIMD3<Float>(width*0.78+0.035,height*0.64+0.035,width*0.78+0.035)
+            region=Bounds(min:center-half,max:center+half)
+        }
+        guard let b=region else{return}
+        hasBox=true;error=nil
+        drawBox(center:b.center,size:b.size)
+        hint="Медленно меняй ракурс. Зелёные точки показывают уже снятое."
+        refresh(frame,force:true)
+    }
+    func markObjectSupport() {
+        guard running,let frame=view?.session.currentFrame,let depth=Self.centerDepth(frame),
+              case .normal=frame.camera.trackingState else {error="Наведи крестик на свободную поверхность рядом с предметом.";return}
+        tableY=Self.viewCenter(frame,depth:depth).y
+        hint="Опора отмечена. Теперь наведи рамку на предмет."
+        error=nil
+    }
+    private static func seedBounds(_ frame:ARFrame,depth:Float,floor:Float?)->Bounds? {
+        guard let map=frame.sceneDepth?.depthMap,
+              CVPixelBufferGetPixelFormatType(map)==kCVPixelFormatType_DepthFloat32 else{return nil}
+        CVPixelBufferLockBaseAddress(map,.readOnly)
+        defer {CVPixelBufferUnlockBaseAddress(map,.readOnly)}
+        guard let p=CVPixelBufferGetBaseAddress(map)?.assumingMemoryBound(to:Float.self) else{return nil}
+        let w=CVPixelBufferGetWidth(map),h=CVPixelBufferGetHeight(map),stride=CVPixelBufferGetBytesPerRow(map)/4
+        guard w>4,h>4 else{return nil}
+        let k=frame.camera.intrinsics,r=frame.camera.imageResolution,t=frame.camera.transform
+        let sx=Float(w)/Float(r.width),sy=Float(h)/Float(r.height)
+        let fx=k.columns.0.x*sx,fy=k.columns.1.y*sy,cx=k.columns.2.x*sx,cy=k.columns.2.y*sy
+        guard fx>0,fy>0 else{return nil}
+        var data=Array(repeating:Float.nan,count:w*h)
+        let x0=w/4,x1=w-x0,y0=h/6,y1=h-y0
+        for y in y0..<y1 {for x in x0..<x1 {
+            let z=p[y*stride+x]
+            if let floor=floor,z.isFinite,z>0 {
+                let q=t*SIMD4((Float(x)-cx)*z/fx,-(Float(y)-cy)*z/fy,-z,1)
+                if q.y<=floor+0.012 {continue}
+            }
+            data[y*w+x]=z
+        }}
+        let selected=MeshProcessor.seedRegion(data,width:w,height:h,x:w/2,y:h/2,depth:depth)
+        guard selected.count>=24 else{return nil}
+        var points=[SIMD3<Float>]()
+        for i in selected {
+            let x=i%w,y=i/w,z=data[i]
+            let q=t*SIMD4((Float(x)-cx)*z/fx,-(Float(y)-cy)*z/fy,-z,1)
+            points.append(SIMD3(q.x,q.y,q.z))
+        }
+        var lo=SIMD3<Float>.zero,hi=SIMD3<Float>.zero
+        for axis in 0..<3 {
+            let ordered=points.map{$0[axis]}.sorted()
+            lo[axis]=ordered[ordered.count*3/100];hi[axis]=ordered[ordered.count*97/100]
+        }
+        return Bounds(min:lo,max:hi)
     }
     private func drawBox(center: SIMD3<Float>,size:SIMD3<Float>) {
         guard let ar=view else {return}
@@ -357,6 +438,11 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
         if accepted>=20 {
             lastPose=position; previousDirection=direction; captureFrames+=1
             updateCoverage(position,center:box.center)
+            if autoPhotos, features.count<6, !photoBusy, frame.timestamp-lastAutoPhotoTime>2.0,
+               lastAutoPhotoPosition.map({simd_distance($0,position)>0.14}) ?? true {
+                lastAutoPhotoPosition=position; lastAutoPhotoTime=frame.timestamp
+                DispatchQueue.main.async {[weak self] in self?.captureFeature()}
+            }
             hint=coverage>=85 ? "Проверь места без точек с другого угла." : "Зелёные точки — уже снятая поверхность."
         } else { hint="Мало глубины в рамке. Подойдите ближе или измените угол." }
         if fusion.mesh.faces.count>=160000 || fusion.mesh.vertices.count>=85000 { hint="Лимит памяти скана достигнут. Завершите скан." }
@@ -470,7 +556,9 @@ final class ARMeshManager: NSObject, ObservableObject, ARSessionDelegate {
                                cameraIntrinsicsColumns:f.cameraIntrinsicsColumns,cameraToWorldColumnsMeters:f.cameraToWorldColumnsMeters,
                                highResolutionCapture:f.highResolutionCapture)
         }
-        let name=mode == .tabletop ? (objectPreset ? "Яндекс Станция 2" : "Предмет на столе") : part
+        let supplied=objectName.trimmingCharacters(in:.whitespacesAndNewlines)
+        let name = mode == .object ? (supplied.isEmpty ? "Предмет" : supplied) :
+            (mode == .tabletop ? "Предмет на опоре" : part)
         return PassoCapture(mesh:raw.centeredMM(),originMM:[p.x,p.y,p.z],part:name,
                             mode:mode.rawValue,frames:captureFrames,skippedMotionFrames:skippedMotionFrames,
                             cameraHeightRangeCM:cameraHeightRange.map{[$0.lowerBound,$0.upperBound]},

@@ -157,7 +157,8 @@ struct CapturePhoto: Sendable {
     let fullJPEG: Data?
 }
 struct PassoCapture: Sendable {
-    let mesh: ScanMesh
+    var mesh: ScanMesh
+    var geometryEdited: Bool = false
     let originMM: [Float]
     let part: String
     let mode: String
@@ -190,6 +191,7 @@ enum PassoBundle {
         let cameraHeightRangeCM: [Float]?
         let vertices: Int
         let triangles: Int
+        let geometryEdited: Bool
         let mesh = "surface.ply"
         let photos: [String]
         let features: [ScanFeature]
@@ -212,7 +214,7 @@ enum PassoBundle {
         var entries = [("surface.ply", ply(mesh))]
         let m = Manifest(devicePart:scan.part,captureMode:scan.mode,originWorldMM:scan.originMM,
                          dimensionsMM:[bounds.size.x,bounds.size.y,bounds.size.z],acceptedFrames:scan.frames,skippedMotionFrames:scan.skippedMotionFrames,cameraHeightRangeCM:scan.cameraHeightRangeCM,
-                         vertices:mesh.vertices.count,triangles:mesh.faces.count,
+                         vertices:mesh.vertices.count,triangles:mesh.faces.count,geometryEdited:scan.geometryEdited,
                          photos:scan.photos.map{$0.name}+variants.map{$0.0}.filter{$0.hasSuffix("-full.jpg")},features:features)
         let encoder=JSONEncoder(); encoder.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
         entries.append(("measurements.json",try encoder.encode(m)))
@@ -266,7 +268,7 @@ private extension Data {
 }
 
 enum PassoScanMode: String, Hashable {
-    case overview, detail, tabletop
+    case object, overview, detail, tabletop
 }
 
 // A gravity-aligned region anchored to an explicitly selected support surface.
@@ -295,5 +297,61 @@ struct TabletopCrop {
         let x=abs(front.z)*halfWidth+abs(front.x)*halfDepth
         let z=abs(front.x)*halfWidth+abs(front.z)*halfDepth
         return Bounds(min:SIMD3(center.x-x,floor,center.z-z),max:SIMD3(center.x+x,ceiling,center.z+z))
+    }
+}
+
+extension MeshProcessor {
+    // Depth-connected foreground around the aiming point, never the whole frame.
+    static func seedRegion(_ values:[Float],width:Int,height:Int,x:Int,y:Int,depth:Float)->[Int] {
+        guard width>4,height>4,values.count==width*height,depth.isFinite,
+              x>=0,x<width,y>=0,y<height else{return []}
+        let x0=max(0,x-width/4),x1=min(width-1,x+width/4)
+        let y0=max(0,y-height/3),y1=min(height-1,y+height/3)
+        var seed:Int?,best=Float.greatestFiniteMagnitude
+        for j in max(y-3,y0)...min(y+3,y1) {for i in max(x-3,x0)...min(x+3,x1) {
+            let index=j*width+i,z=values[index],error=abs(z-depth)
+            if z.isFinite,z>0.12,error<0.07,error<best {best=error;seed=index}
+        }}
+        guard let first=seed else{return []}
+        var visited=Array(repeating:false,count:values.count), result=[first], head=0
+        visited[first]=true
+        let jump=0.019+min(depth,1.3)*0.018
+        while head<result.count {
+            let n=result[head],a=n%width,b=n/width
+            head+=1
+            for (i,j) in [(a-1,b),(a+1,b),(a,b-1),(a,b+1)] {
+                guard i>=x0,i<=x1,j>=y0,j<=y1 else{continue}
+                let k=j*width+i,z=values[k]
+                if !visited[k],z.isFinite,z>0.12,abs(z-depth)<0.18,abs(z-values[n])<jump {
+                    visited[k]=true;result.append(k)
+                }
+            }
+        }
+        return result
+    }
+
+    static func trim(_ source:ScanMesh, fractions:[Double], noise:Int)->ScanMesh {
+        guard let b=source.bounds, fractions.count==6 else{return source}
+        let s=b.size
+        let lo=b.min+SIMD3(Float(fractions[0])*s.x,Float(fractions[2])*s.y,Float(fractions[4])*s.z)
+        let hi=b.max-SIMD3(Float(fractions[1])*s.x,Float(fractions[3])*s.y,Float(fractions[5])*s.z)
+        if fractions.allSatisfy({$0==0}) && noise<=1 {return source}
+        var m=fractions.allSatisfy({$0==0}) ? source : source.cropped(to:Bounds(min:lo,max:hi),omitRoom:false)
+        guard noise>1,!m.faces.isEmpty else{return m}
+        var parent=Array(m.vertices.indices), sizes=Array(repeating:0,count:parent.count)
+        func root(_ vertex:Int)->Int {
+            var i=vertex
+            while i != parent[i] {parent[i]=parent[parent[i]];i=parent[i]}
+            return i
+        }
+        for f in m.faces {
+            let a=root(f.a), b=root(f.b), c=root(f.c)
+            if b != a {parent[b]=a}
+            if c != a {parent[c]=a}
+        }
+        for f in m.faces {sizes[root(f.a)]+=1}
+        let floor=min(noise,sizes.max() ?? noise)
+        m.faces=m.faces.filter{sizes[root($0.a)]>=floor}
+        return m.compact()
     }
 }

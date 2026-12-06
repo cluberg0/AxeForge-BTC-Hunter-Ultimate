@@ -7,6 +7,16 @@ import Foundation
         precondition(!MeshProcessor.visibleDepth(saved:0.54,live:.nan))
         precondition(!MeshProcessor.visibleDepth(saved:0.54,live:0))
 
+        var depth=Array(repeating:Float(1.2),count:20*20)
+        for y in 7...13 {for x in 7...13 {depth[y*20+x]=0.45}}
+        let region=MeshProcessor.seedRegion(depth,width:20,height:20,x:10,y:10,depth:0.45)
+        precondition(region.count==49 && region.allSatisfy{depth[$0]==0.45})
+        let connected=ScanMesh(vertices:[SIMD3<Float>(0,0,0),SIMD3<Float>(1,0,0),SIMD3<Float>(1,1,0),SIMD3<Float>(0,1,0),
+                                                     SIMD3<Float>(7,0,0),SIMD3<Float>(8,0,0),SIMD3<Float>(8,1,0)],
+            normals:[],faces:[Triangle(a:0,b:1,c:2,classification:0),Triangle(a:0,b:2,c:3,classification:0),Triangle(a:4,b:5,c:6,classification:0)])
+        precondition(MeshProcessor.trim(connected,fractions:[0,0,0,0,0,0],noise:2).faces.count==2)
+        precondition(MeshProcessor.trim(connected,fractions:[0,0.2,0,0,0,0],noise:0).faces.count==2)
+        precondition(connected.faces.count==3)
         let crop=TabletopCrop(surface:SIMD3<Float>(0,0.10,0.6),forward:SIMD3<Float>(0,0,1),
                               tableY:0,width:0.123,depth:0.099,height:0.199)
         precondition(crop.contains(SIMD3(0.06,0.20,0.65)))

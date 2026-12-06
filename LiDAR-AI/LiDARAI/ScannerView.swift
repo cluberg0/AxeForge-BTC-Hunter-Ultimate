@@ -28,14 +28,24 @@ struct ScannerView: View {
             }
             if manager.running {
                 ZStack {
-                    if !manager.hasBox { RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.9),style:StrokeStyle(lineWidth:1.5,dash:[10,5])).frame(width:122,height:122) }
+                    if !manager.hasBox {
+                        GeometryReader { g in
+                            let w=g.size.width,h=g.size.height,l=min(w,h)*0.17
+                            Path { p in
+                                p.move(to:CGPoint(x:0,y:l));p.addLine(to:CGPoint(x:0,y:0));p.addLine(to:CGPoint(x:l,y:0))
+                                p.move(to:CGPoint(x:w-l,y:0));p.addLine(to:CGPoint(x:w,y:0));p.addLine(to:CGPoint(x:w,y:l))
+                                p.move(to:CGPoint(x:0,y:h-l));p.addLine(to:CGPoint(x:0,y:h));p.addLine(to:CGPoint(x:l,y:h))
+                                p.move(to:CGPoint(x:w-l,y:h));p.addLine(to:CGPoint(x:w,y:h));p.addLine(to:CGPoint(x:w,y:h-l))
+                            }.stroke(.white,style:StrokeStyle(lineWidth:3,lineCap:.round,lineJoin:.round)).padding(2)
+                        }.frame(width:210,height:245)
+                    }
                     Image(systemName:"plus").font(.title.weight(.thin)).foregroundStyle(.cyan)
                 }.allowsHitTesting(false)
             }
             VStack(spacing:10) {
                 VStack(alignment:.leading,spacing:9) {
                     HStack {
-                        Label("Passo Scan",systemImage:"viewfinder").font(.headline)
+                        Label("Scan 3D",systemImage:"viewfinder").font(.headline)
                         Spacer()
                         Text(manager.tracking).font(.caption).foregroundStyle(manager.running ? .green:.secondary)
                         Button{showSettings=true}label:{Image(systemName:"slider.horizontal.3").font(.title3)}.buttonStyle(.plain)
@@ -47,6 +57,14 @@ struct ScannerView: View {
                             Text(manager.depthDistance.map{String(format:"%.0f см",Double($0)*100)} ?? "— см")
                         }.font(.caption.monospacedDigit())
                         ProgressView(value:Double(manager.coverage),total:100).tint(.green)
+                        if manager.mode == .object {
+                            HStack(spacing:4) {
+                                Text("Сбоку").font(.caption2).fixedSize()
+                                tinyRow(0)
+                                Text("Сверху").font(.caption2).fixedSize()
+                                tinyRow(12)
+                            }
+                        }
                     }
                     if let h=manager.relativeHeightCM { Text("Высота камеры от центра зоны: \(h) см").font(.caption2) }
                     if manager.motionWarning {Label("Медленнее",systemImage:"hand.raised").font(.caption).foregroundStyle(.orange)}
@@ -71,28 +89,24 @@ struct ScannerView: View {
                         }.buttonStyle(.bordered).disabled(!manager.running || manager.motionWarning || manager.photoBusy || manager.features.count>=6)
                     } else {
                         Picker("Режим",selection:$manager.mode) {
-                            Text("Бампер").tag(PassoScanMode.overview)
-                            Text("Крепления").tag(PassoScanMode.detail)
-                            Text("На столе").tag(PassoScanMode.tabletop)
+                            Text("Предмет").tag(PassoScanMode.object)
+                            Text("Поверхность").tag(PassoScanMode.overview)
+                            Text("Детали").tag(PassoScanMode.detail)
                         }.pickerStyle(.segmented).onChange(of:manager.mode){ mode in
                             manager.boxSize=mode == .overview ? 1.2 : 0.35
                             manager.clearTable()
                         }
-                        if manager.mode == .tabletop {
-                            Toggle("Размеры Станции 2",isOn:$manager.objectPreset)
-                            if !manager.objectPreset {
-                                sizeRow("Ширина",value:$manager.objectWidth)
-                                sizeRow("Глубина",value:$manager.objectDepth)
-                                sizeRow("Высота",value:$manager.objectHeight)
-                            }
-                            Text(manager.tableY == nil ? "Наведи крестик на свободный стол рядом с предметом." :
-                                    "Подними крестик на середину передней стенки предмета. Сканируй сбоку.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if manager.tableY != nil {
-                                Button("Отметить стол заново"){manager.clearTable()}.font(.caption)
+                        if manager.mode == .object {
+                            Text("Наведи рамку на предмет. Габариты вручную не нужны.").font(.caption)
+                            HStack {
+                                Button(manager.tableY == nil ? "Отметить опору" : "Сбросить опору") {
+                                    if manager.tableY == nil { manager.markObjectSupport() } else { manager.clearTable() }
+                                }.font(.caption).disabled(!manager.running)
+                                Spacer()
+                                Toggle("Автофото",isOn:$manager.autoPhotos).font(.caption).fixedSize()
                             }
                         } else {
-                            Picker("Деталь",selection:$manager.part) {
+                            Picker("Зона",selection:$manager.part) {
                                 ForEach(["Передний бампер","Левый порог","Правый порог","Задний бампер","Другая деталь"],id:\.self){Text($0)}
                             }.font(.subheadline)
                             HStack {Text("Размер рамки");Spacer();Text(String(format:"%.0f см",manager.boxSize*100)).monospacedDigit()}.font(.caption)
@@ -102,11 +116,9 @@ struct ScannerView: View {
                     if !manager.hasBox {
                         Button{
                             if !manager.running {manager.start()}
-                            else if manager.mode == .tabletop {manager.beginTabletop()}
                             else {manager.setBox()}
                         }label:{
-                            let title = !manager.running ? "Запустить камеру" :
-                                manager.mode == .tabletop && manager.tableY == nil ? "Отметить стол" : "Сканировать объект"
+                            let title = !manager.running ? "Запустить камеру" : "Сканировать"
                             Label(title,systemImage:"viewfinder").frame(maxWidth:.infinity).padding(.vertical,5)
                         }.buttonStyle(.borderedProminent).tint(.teal)
                     } else {
@@ -124,6 +136,7 @@ struct ScannerView: View {
             NavigationStack {
                 Form {
                     Section("Выбор объекта") {
+                        TextField("Подпись предмета (необязательно)",text:$manager.objectName)
                         Toggle("Автоматическая дистанция LiDAR",isOn:$manager.autoDepth)
                         if !manager.autoDepth {HStack {Text("Дистанция");Slider(value:$manager.distance,in:0.2...1.5,step:0.05);Text(String(format:"%.2f м",manager.distance))}}
                         HStack{Text("Сторона рамки");Slider(value:$manager.boxSize,in:(manager.detail ? 0.15...0.85 : 0.55...2.40),step:0.05);Text(String(format:"%.2f м",manager.boxSize))}
@@ -140,10 +153,11 @@ struct ScannerView: View {
             }
         }
     }
-    private func sizeRow(_ title:String,value:Binding<Double>)->some View {
-        HStack {
-            Text(title); Slider(value:value,in:0.08...0.55,step:0.01)
-            Text(String(format:"%.0f см",value.wrappedValue*100)).monospacedDigit()
-        }.font(.caption)
+    private func tinyRow(_ offset:Int)->some View {
+        HStack(spacing:2) {
+            ForEach(0..<12,id:\.self){ i in
+                RoundedRectangle(cornerRadius:2).fill(manager.sectors[i+offset] ? Color.green : .white.opacity(0.17)).frame(height:5)
+            }
+        }
     }
 }
