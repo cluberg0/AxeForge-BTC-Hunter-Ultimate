@@ -14,8 +14,6 @@ jobs:
         working-directory: LiDAR-AI
     steps:
       - uses: actions/checkout@v4
-      - name: Generate app icon
-        run: python3 generate-icon.py
       - name: Test mesh and export ZIP
         run: |
           swiftc LiDARAI/MeshProcessor.swift Tests/MeshTests.swift -o /tmp/mesh-tests
@@ -35,8 +33,11 @@ jobs:
           cd dist
           zip -qry PassoScan-v3-unsigned.ipa Payload
           unzip -t PassoScan-v3-unsigned.ipa
+          shasum -a 256 PassoScan-v3-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: PassoScan-v3-unsigned
-          path: LiDAR-AI/dist/PassoScan-v3-unsigned.ipa
+          path: |
+            LiDAR-AI/dist/PassoScan-v3-unsigned.ipa
+            LiDAR-AI/dist/SHA256SUMS.txt
           if-no-files-found: error
