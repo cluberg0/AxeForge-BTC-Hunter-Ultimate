@@ -35,6 +35,9 @@ for line in lines:
     jsonschema.validate(json.loads(line), schema)
 print('PASS strict actual Turbo GET schema')
 PY
+g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -Itests/stubs -Ioverlay/main tests/recovery_policy.cpp -o "$test_dir/recovery_policy"
+"$test_dir/recovery_policy"
 python3 tests/turbo_phase.py
 python3 tests/production_counters.py
 python3 tests/journal_regression.py .

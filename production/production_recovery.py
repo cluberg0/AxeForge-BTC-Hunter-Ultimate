@@ -75,7 +75,9 @@ bool fresh(){
  return true;
 }
 Reason health(bool search=true){
- if(!board::is_powered()||g_state.status!=SysStatus::Mining)return Reason::Supply;
+ const auto status=g_state.status;
+ const bool waiting_network=status==SysStatus::Connecting||status==SysStatus::NoWifi||status==SysStatus::SetupAP;
+ if(!board::is_powered()||(status!=SysStatus::Mining&&!waiting_network))return Reason::Supply;
  if(!g_state.time_synced){telemetry_error("clock_unsynchronized");return Reason::Telemetry;}
  const auto utc=time(nullptr);
  if(utc<1577836800 || utc>=4102444800LL){telemetry_error("clock_invalid");return Reason::Telemetry;}
@@ -104,7 +106,7 @@ Reason health(bool search=true){
  if(search&&level==psu::Level::Unknown){telemetry_error("psu_not_verified");return Reason::Telemetry;}
  if(g_state.vin<4.85f||g_state.vin>5.35f||g_state.iin>turbo_math::budget(30,psu_watts.load(),psu_amps.load(),g_state.vin,0,0,true).current_limit||g_state.iout>24.f||level==psu::Level::Weak||level==psu::Level::Bad)return Reason::Supply;
  const int connected_pool=active_pool();
- if(!g_state.pool_connected||connected_pool<0||!pools::ready(connected_pool))return Reason::Network;
+ if(waiting_network||!g_state.pool_connected||connected_pool<0||!pools::ready(connected_pool))return Reason::Network;
  auto&cfg=settings::get();if(search&&(!cfg.autotune||cfg.chip_tune||cfg.pool_mode!=PoolMode::Failover))return Reason::Settings;
  for(auto off:cfg.chip_off)if(search&&off)return Reason::Settings;
  if(!std::isfinite(g_state.error_pct)){telemetry_error("asic_errors_nonfinite");return Reason::Telemetry;}
@@ -565,9 +567,16 @@ hold_cases=r'''
 s=once(s,'int main(){','int main(){\n'+hold_cases)
 p.write_text(s)
 
+# Use the production status enum; the former two-state stub hid Connecting.
+state_header=(root/'upstream/main/core/state.h').read_text()
+status_start=state_header.index('enum class SysStatus')
+status_enum=state_header[status_start:state_header.index('};',status_start)+2]
+p=root/'tests/stubs/core/state.h'
+p.write_text(once(p.read_text(),'enum class SysStatus:uint8_t{Booting,Mining};',status_enum))
 p=root/'tests/recovery_policy.cpp';p.write_text((source/'recovery_policy_test.cpp').read_text())
 p=root/'scripts/test.sh';s=p.read_text();anchor='python3 tests/turbo_phase.py';s=once(s,anchor,anchor+'\ng++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/stubs -Ioverlay/main tests/recovery_policy.cpp -o "$T/recovery_policy"\n"$T/recovery_policy"');p.write_text(s)
 p=root/'tests/turbo.cpp';s=p.read_text()
+s=once(s,'#include "../overlay/main/core/turbo.cpp"','#include "../overlay/main/core/turbo.cpp"\n#include "core/recovery_policy.h"')
 s=once(s,'static int64_t now_us=1000000;int64_t esp_timer_get_time(){return now_us;}', '''static unsigned publish_on_clock=0;
 static int64_t publication_delay_us=1000;
 static int64_t now_us=1000000;int64_t esp_timer_get_time(){
@@ -591,6 +600,40 @@ s=once(s,'int main(){',"""int main(){
  }
  now_us=1000000;
  turbo::start();
+ // Diagnostic11: monitor changes Mining -> Connecting during a pool outage.
+ // Classify that as network wait; keep the real power/sensor guards active.
+ for(auto status:{SysStatus::Connecting,SysStatus::NoWifi,SysStatus::SetupAP}){
+  reset();begin();g_state.status=status;g_state.pool_connected=false;
+  assert(turbo::preflight()==turbo::Reason::Network);
+  assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
+  assert(turbo::fatal_reason.load()==turbo::Reason::None);
+  turbo::RecoveryPolicy retry;retry.failed(turbo::reason(),uint32_t(now_us/1000));turbo::finish();
+  now_us+=200000000;fresh();
+  assert(retry.waiting(turbo::preflight())==turbo::RecoveryState::WaitNetwork);
+  assert(!retry.ready(turbo::preflight(),uint32_t(now_us/1000),g_state.telemetry_ms,g_state.power_sample_ms,g_state.hash_counter_ms));
+  g_state.status=SysStatus::Mining;g_state.pool_connected=true;
+  for(unsigned sample=1;sample<=30;++sample){
+   now_us+=5000000;fresh();
+   assert(turbo::preflight()==turbo::Reason::None);
+   assert(retry.ready(turbo::preflight(),uint32_t(now_us/1000),g_state.telemetry_ms,g_state.power_sample_ms,g_state.hash_counter_ms)==(sample==30));
+  }
+  assert(turbo::request_search()&&turbo::pending());turbo::finish();
+ }
+ for(auto status:{SysStatus::Fault,SysStatus::Overheat,SysStatus::Paused,SysStatus::Booting}){
+  reset();begin();g_state.status=status;assert(turbo::preflight()==turbo::Reason::Supply);
+ }
+ const turbo::Reason network_faults[]={turbo::Reason::Supply,turbo::Reason::Supply,turbo::Reason::Supply,turbo::Reason::Supply,turbo::Reason::Thermal,turbo::Reason::Voltage};
+ for(unsigned fault=0;fault<6;++fault){
+  reset();begin();g_state.status=SysStatus::Connecting;g_state.pool_connected=false;
+  if(fault==0)powered=false;else if(fault==1)g_state.vin=4.5f;
+  else if(fault==2)g_state.iin=7;else if(fault==3)g_state.iout=25;
+  else if(fault==4)g_state.chip_temp_max=66;else g_state.vout=1.33f;
+  assert(turbo::preflight()==network_faults[fault]);
+ }
+ for(auto latch:{turbo::Reason::HardwarePower,turbo::Reason::Thermal,turbo::Reason::Supply,turbo::Reason::Voltage,turbo::Reason::User}){
+  reset();begin();turbo::stop(latch);g_state.status=SysStatus::Connecting;g_state.pool_connected=false;
+  assert(!turbo::recovery_ready()&&turbo::reason()==latch);
+ }
  auto telemetry_trip=[&](const char* expected){assert(!turbo::check()&&turbo::reason()==turbo::Reason::Telemetry);assert(!strcmp(turbo::recovery_snapshot().telemetry_fault,expected));assert(!turbo::recovery_ready());};
  reset();begin();g_state.telemetry_ms=0;telemetry_trip("telemetry_missing");
  reset();begin();now_us+=4000000;g_state.hash_counter_ms=uint32_t(now_us/1000);g_state.power_sample_ms=uint32_t(now_us/1000);telemetry_trip("telemetry_stale");
