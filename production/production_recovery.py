@@ -606,7 +606,7 @@ s=once(s,'int main(){',"""int main(){
   reset();begin();g_state.status=status;g_state.pool_connected=false;
   assert(turbo::preflight()==turbo::Reason::Network);
   assert(!turbo::check()&&turbo::reason()==turbo::Reason::Network);
-  assert(turbo::fatal_reason.load()==turbo::Reason::None);
+  assert(turbo::recovery_snapshot().state==turbo::RecoveryState::WaitNetwork);
   turbo::RecoveryPolicy retry;retry.failed(turbo::reason(),uint32_t(now_us/1000));turbo::finish();
   now_us+=200000000;fresh();
   assert(retry.waiting(turbo::preflight())==turbo::RecoveryState::WaitNetwork);
